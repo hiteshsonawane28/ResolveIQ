@@ -1,0 +1,25 @@
+generator client {
+  provider   = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Organization {
+  id       String             @id @default(uuid()) @db.Uuid
+  slug     String             @unique
+  name     String
+  settings WorkspaceSettings?
+
+  @@map("organizations")
+}
+
+model WorkspaceSettings {
+  organizationId String       @id @map("organization_id") @db.Uuid
+  timeZone       String       @default("UTC") @map("time_zone")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("workspace_settings")
+}

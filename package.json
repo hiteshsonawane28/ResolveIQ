@@ -1,0 +1,26 @@
+{
+  "name": "resolveiq",
+  "private": true,
+  "workspaces": [
+    "client",
+    "server"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "concurrently --kill-others --names api,web \"npm run dev:server\" \"npm run dev:client\"",
+    "dev:server": "npm run dev -w server",
+    "dev:client": "npm run dev -w client",
+    "build": "npm run build --workspaces",
+    "start": "npm run start -w server"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "rollup": "npm:@rollup/wasm-node@4.69.2",
+    "typescript": "~5.9.3"
+  },
+  "overrides": {
+    "rollup": "$rollup"
+  }
+}

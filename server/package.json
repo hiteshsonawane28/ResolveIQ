@@ -1,0 +1,22 @@
+{
+  "name": "@resolveiq/server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --watch --experimental-strip-types src/index.ts",
+    "build": "tsc",
+    "start": "node --env-file-if-exists=.env dist/index.js",
+    "db:generate": "prisma generate",
+    "db:migrate": "node --env-file=.env.migrate ../node_modules/prisma/build/index.js migrate deploy",
+    "db:test": "node --env-file=.env --experimental-strip-types scripts/test-isolation.mjs"
+  },
+  "dependencies": {
+    "@prisma/client": "6.19.3",
+    "express": "^5.1.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.0.0",
+    "prisma": "6.19.3"
+  }
+}
