@@ -17,3 +17,9 @@
   .incident-activity { grid-template-columns: 1fr; gap: 8px; }
   .incident-meta { margin-left: 0; }
 }
+
+.ai-triage { margin-top: 24px; }
+.ai-triage-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+.ai-triage h4 { margin: 0 0 10px; }
+.ai-triage-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ai-triage details { margin: 14px 0; }

@@ -66,6 +66,8 @@ model Membership {
   assignedIncidents Incident[] @relation("IncidentAssignee")
   incidentComments IncidentComment[]
   incidentEvents IncidentEvent[]
+  requestedRecommendations IncidentAiRecommendation[]
+  aiReviews IncidentAiReview[]
   organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -150,6 +152,7 @@ model Incident {
   assignee       Membership?      @relation("IncidentAssignee", fields: [organizationId, assigneeId], references: [organizationId, userId], onDelete: NoAction)
   comments       IncidentComment[]
   events         IncidentEvent[]
+  recommendations IncidentAiRecommendation[]
 
   @@unique([organizationId, id])
   @@unique([organizationId, number])
@@ -186,4 +189,60 @@ model IncidentEvent {
 
   @@index([organizationId, incidentId, createdAt, id], map: "incident_events_org_incident_cursor_idx")
   @@map("incident_events")
+}
+
+enum AiTriageKind {
+  CATEGORY
+  PRIORITY
+
+  @@map("ai_triage_kind")
+}
+
+enum AiTriageDecision {
+  ACCEPTED
+  EDITED_ACCEPTED
+  REJECTED
+
+  @@map("ai_triage_decision")
+}
+
+model IncidentAiRecommendation {
+  id                String           @id @default(uuid()) @db.Uuid
+  organizationId    String           @map("organization_id") @db.Uuid
+  incidentId        String           @map("incident_id") @db.Uuid
+  requesterId       String           @map("requester_id") @db.Uuid
+  kind              AiTriageKind
+  suggestion        Json
+  model             String
+  promptVersion     String           @map("prompt_version")
+  sourceVersion     Int              @map("source_version")
+  sourceFingerprint String           @map("source_fingerprint")
+  sourceCategory    IncidentCategory @map("source_category")
+  sourcePriority    IncidentPriority @map("source_priority")
+  createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  incident          Incident         @relation(fields: [organizationId, incidentId], references: [organizationId, id], onDelete: Cascade, map: "ai_rec_incident_fkey")
+  requester         Membership       @relation(fields: [organizationId, requesterId], references: [organizationId, userId], onDelete: NoAction, map: "ai_rec_requester_fkey")
+  review            IncidentAiReview?
+
+  @@unique([organizationId, incidentId, id, kind], map: "ai_rec_scope_kind_key")
+  @@unique([organizationId, incidentId, sourceVersion, kind], map: "ai_rec_source_kind_key")
+  @@index([organizationId, incidentId, createdAt, id], map: "ai_rec_timeline_idx")
+  @@map("incident_ai_recommendations")
+}
+
+model IncidentAiReview {
+  recommendationId String            @id @map("recommendation_id") @db.Uuid
+  organizationId   String            @map("organization_id") @db.Uuid
+  incidentId       String            @map("incident_id") @db.Uuid
+  kind             AiTriageKind
+  reviewerId       String            @map("reviewer_id") @db.Uuid
+  decision         AiTriageDecision
+  acceptedCategory IncidentCategory? @map("accepted_category")
+  acceptedPriority IncidentPriority? @map("accepted_priority")
+  reviewedAt       DateTime          @default(now()) @map("reviewed_at") @db.Timestamptz(3)
+  recommendation   IncidentAiRecommendation @relation(fields: [organizationId, incidentId, recommendationId, kind], references: [organizationId, incidentId, id, kind], onDelete: Cascade, map: "ai_review_recommendation_fkey")
+  reviewer         Membership        @relation(fields: [organizationId, reviewerId], references: [organizationId, userId], onDelete: NoAction, map: "ai_review_reviewer_fkey")
+
+  @@unique([organizationId, incidentId, recommendationId, kind], map: "ai_review_scope_kind_key")
+  @@map("incident_ai_reviews")
 }

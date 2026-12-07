@@ -3,11 +3,13 @@ import type { PrismaClient } from '@prisma/client'
 import express from 'express'
 import type { ErrorRequestHandler } from 'express'
 import { createAuth } from './auth.ts'
+import { triageRoutes } from './ai/triage-routes.ts'
+import type { AiTriageRuntime } from './ai/triage-runtime.ts'
 import { HttpError } from './http.ts'
 import { incidentRoutes } from './incidents/routes.ts'
 import { workspaceRoutes } from './workspaces.ts'
 
-export function createApp(db: PrismaClient, secret: string, secureCookies: boolean) {
+export function createApp(db: PrismaClient, secret: string, secureCookies: boolean, ai: AiTriageRuntime | null = null) {
   const app = express()
   app.disable('x-powered-by')
   app.get('/api/health', (_request, response) => {
@@ -26,6 +28,7 @@ export function createApp(db: PrismaClient, secret: string, secureCookies: boole
   const auth = createAuth(db, secret, secureCookies)
   app.use('/api/auth', auth.router)
   app.use('/api/workspaces/:workspaceId', incidentRoutes(auth))
+  app.use('/api/workspaces/:workspaceId/incidents/:incidentId', triageRoutes(auth, ai))
   app.use('/api/workspaces', workspaceRoutes(auth))
 
   const handleError: ErrorRequestHandler = (error, _request, response, next) => {

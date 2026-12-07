@@ -1,0 +1,195 @@
+import { useEffect, useState } from 'react'
+import { api, ApiError } from '../lib/api'
+import type { RequestTicket, SessionIdentity } from '../lib/requestScope'
+import { useRequestScope } from '../lib/useRequestScope'
+import type { ViewLocation } from '../lib/useRequestScope'
+import { categories, labels, priorities } from './model'
+import type { Category, Priority } from './model'
+
+type Decision = 'ACCEPTED' | 'EDITED_ACCEPTED' | 'REJECTED'
+type Review = { decision: Decision; acceptedValue: Category | Priority | null; reviewedAt: string }
+type Details = {
+  id: string; sourceVersion: number; createdAt: string; stale: boolean; review: Review | null
+}
+type Recommendation = Details & (
+  { kind: 'CATEGORY'; suggestion: { category: Category; confidence: number; explanation: string; keywords: string[] } }
+  | { kind: 'PRIORITY'; suggestion: {
+    priority: Priority; confidence: number; explanation: string; potentialImpact: string; urgency: string
+  } }
+)
+type Results = {
+  recommendations: Recommendation[]; nextCursor: string | null; availability: 'available' | 'disabled' | 'approval_required'
+}
+type Props = {
+  path: string; version: number; route: ViewLocation; session: SessionIdentity; locked: boolean
+  onSessionExpired: (session: SessionIdentity, error: unknown) => void
+  onReload: () => void
+}
+
+const decisions: Record<Decision, string> = {
+  ACCEPTED: 'Accepted', EDITED_ACCEPTED: 'Edited and accepted', REJECTED: 'Rejected',
+}
+
+function displayValue(value: Category | Priority) {
+  return labels[value as Category] ?? value
+}
+
+function suggestedValue(item: Recommendation) {
+  return item.kind === 'CATEGORY' ? item.suggestion.category : item.suggestion.priority
+}
+
+function decisionSummary(review: Review) {
+  return decisions[review.decision] + (review.acceptedValue ? ' · ' + displayValue(review.acceptedValue) : '')
+}
+
+export function AiTriage({ path, version, route, session, locked, onSessionExpired, onReload }: Props) {
+  const requests = useRequestScope(route, session.signal)
+  const endpoint = path + '/ai/recommendations'
+  const [results, setResults] = useState<Results>()
+  const [loading, setLoading] = useState(true)
+  const [action, setAction] = useState<'generate' | 'review'>()
+  const [error, setError] = useState('')
+  const [conflict, setConflict] = useState(false)
+  const [generationFailed, setGenerationFailed] = useState(false)
+  const [editing, setEditing] = useState<{ id: string; value: Category | Priority }>()
+  const busy = locked || loading || !!action
+
+  function report(error: unknown) {
+    if (error instanceof ApiError && error.status === 401) {
+      onSessionExpired(session, error)
+      return
+    }
+    setConflict(error instanceof ApiError && error.status === 409)
+    setError(error instanceof Error ? error.message : 'Could not load AI recommendations.')
+  }
+
+  function load(before?: string) {
+    void requests.run('read', async request => {
+      const result = await api<Results>(endpoint + (before ? '?before=' + encodeURIComponent(before) : ''), 'GET', undefined, request.signal)
+      request.commit(() => setResults(previous => before && previous
+        ? { ...result, recommendations: [...previous.recommendations, ...result.recommendations] } : result))
+    }, {
+      start() {
+        setLoading(true)
+        setError('')
+        setConflict(false)
+      },
+      error: report,
+      finish: () => setLoading(false),
+    })
+  }
+
+  useEffect(() => { setAction(undefined); setGenerationFailed(false) }, [requests])
+
+  useEffect(() => {
+    setEditing(undefined)
+    load()
+    return () => requests.cancel('read')
+  }, [endpoint, requests, version])
+
+  function perform(kind: 'generate' | 'review', work: (request: RequestTicket) => Promise<void>) {
+    if (busy) return
+    void requests.run('mutation', work, {
+      start() {
+        requests.cancel('read')
+        setLoading(false)
+        setAction(kind)
+        setGenerationFailed(false)
+        setError('')
+        setConflict(false)
+      },
+      error(error) {
+        setGenerationFailed(kind === 'generate')
+        report(error)
+      },
+      finish: () => setAction(undefined),
+    })
+  }
+
+  function generate() {
+    perform('generate', async request => {
+      const result = await api<Results>(endpoint, 'POST', { version }, request.signal)
+      request.commit(() => { setResults(result); setEditing(undefined) })
+    })
+  }
+
+  function review(item: Recommendation, decision: Decision, value?: Category | Priority) {
+    perform('review', async request => {
+      const result = await api<{ recommendation: Recommendation }>(
+        endpoint + '/' + item.id + '/review', 'POST', { decision, version, ...(value && { value }) }, request.signal,
+      )
+      request.commit(() => {
+        setResults(previous => previous && ({
+          ...previous,
+          recommendations: previous.recommendations.map(saved => saved.id === item.id ? result.recommendation : saved),
+        }))
+        setEditing(undefined)
+        if (decision !== 'REJECTED') onReload()
+      })
+    })
+  }
+
+  const latest = (['CATEGORY', 'PRIORITY'] as const).flatMap(kind =>
+    results?.recommendations.find(item => item.kind === kind) ?? [],
+  )
+  const older = results?.recommendations.filter(item => !latest.some(recent => recent.id === item.id)) ?? []
+
+  return <section className="ai-triage" aria-labelledby="ai-triage-heading">
+    <div className="incident-heading">
+      <h3 id="ai-triage-heading">AI recommendations</h3>
+      {results?.availability === 'available' && <button type="button" disabled={busy}
+        onClick={generate}>{action === 'generate' ? 'Generating…' : 'Generate recommendations'}</button>}
+    </div>
+    {results?.availability === 'disabled' && <p className="muted">AI generation is disabled.</p>}
+    {results?.availability === 'approval_required' && <p className="muted">This incident is not approved for live AI generation.</p>}
+    {loading && <p role="status">Loading recommendations…</p>}
+    {action === 'review' && <p role="status">Saving review…</p>}
+    {error && <div role="alert" className="notice">{error}{' '}
+      {conflict ? <button type="button" disabled={busy} onClick={() => { onReload(); load() }}>Reload incident</button>
+        : generationFailed
+          ? <button type="button" disabled={busy} onClick={generate}>Retry generation</button>
+          : <button type="button" disabled={busy} onClick={() => load()}>Reload recommendations</button>}
+    </div>}
+    {!latest.length && results?.availability === 'available' && !loading && <p className="muted">
+      Generate a category and priority draft to review.
+    </p>}
+    {latest.length > 0 && <div className="ai-triage-grid">
+      {latest.map(item => <article className="panel" key={item.id}>
+        <h4>{item.kind === 'CATEGORY' ? 'Category' : 'Priority'} · {displayValue(suggestedValue(item))}</h4>
+        <p className="muted">{Math.round(item.suggestion.confidence * 100)}% model confidence</p>
+        <p className="incident-text">{item.suggestion.explanation}</p>
+        {item.kind === 'CATEGORY'
+          ? <p>Keywords · {item.suggestion.keywords.join(', ')}</p>
+          : <><p>Potential impact · {item.suggestion.potentialImpact}</p><p>Urgency · {item.suggestion.urgency.toLowerCase()}</p></>}
+        {item.review ? <p role="status">{decisionSummary(item.review)}</p> : <>
+          {item.stale && <p className="muted">Outdated recommendation. Generate a new draft to apply a value.</p>}
+          {editing?.id === item.id && <label>Edited value<select value={editing.value} disabled={busy}
+            onChange={event => setEditing({ id: item.id, value: event.target.value as Category | Priority })}>
+            {(item.kind === 'CATEGORY' ? categories : priorities).map(value =>
+              <option key={value} value={value}>{displayValue(value)}</option>)}
+          </select></label>}
+          <div className="ai-triage-actions">
+            {editing?.id === item.id
+              ? <><button type="button" className="primary" disabled={busy || item.stale}
+                onClick={() => review(item, 'EDITED_ACCEPTED', editing.value)}>Accept edited value</button>
+                <button type="button" disabled={busy} onClick={() => setEditing(undefined)}>Cancel edit</button></>
+              : <><button type="button" className="primary" disabled={busy || item.stale}
+                onClick={() => review(item, 'ACCEPTED')}>Accept</button>
+                <button type="button" disabled={busy || item.stale}
+                  onClick={() => setEditing({ id: item.id, value: suggestedValue(item) })}>Edit</button></>}
+            <button type="button" disabled={busy} onClick={() => review(item, 'REJECTED')}>Reject</button>
+          </div>
+        </>}
+      </article>)}
+    </div>}
+    {older.length > 0 && <details>
+      <summary>Earlier recommendations</summary>
+      <ul className="incident-list">{older.map(item => <li key={item.id}>
+        {item.kind === 'CATEGORY' ? 'Category' : 'Priority'} · {displayValue(suggestedValue(item))} · {item.review ? decisionSummary(item.review) : 'Unreviewed'}
+        <small>{new Date(item.review?.reviewedAt ?? item.createdAt).toLocaleString()}</small>
+      </li>)}</ul>
+    </details>}
+    {results?.nextCursor && <button type="button" disabled={busy}
+      onClick={() => load(results.nextCursor ?? undefined)}>Load older recommendations</button>}
+  </section>
+}

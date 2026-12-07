@@ -144,3 +144,66 @@ npm.cmd run db:test:auth -w server
 npm.cmd run db:test -w server
 npm.cmd run build
 ```
+
+## AI provider foundation
+
+ResolveIQ starts with AI disabled. Set AI_PROVIDER in server/.env to choose a
+provider. This phase provides server-side configuration, response schemas, and
+provider adapters. It does not add AI routes or send incident data at startup.
+
+| Variable | Value |
+| --- | --- |
+| AI_PROVIDER | disabled (default), mock, or gemini |
+| GEMINI_API_KEY | Required for gemini. Keep it in server/.env. REPLACE_WITH_YOUR_API_KEY is a placeholder only. |
+| GEMINI_TEXT_MODEL | Required for gemini. Use a currently supported text model ID, such as gemini-3.5-flash-lite. |
+| GEMINI_EMBEDDING_MODEL | Required for gemini configuration, reserved for a later stage. Example model ID is gemini-embedding-2. |
+| GEMINI_TIMEOUT_MS | Optional whole number from 1 to 60000 milliseconds. Default is 10000. |
+
+Set AI_PROVIDER=mock to select the deterministic development provider. The mock
+needs no key and performs no network requests. Both disabled and mock ignore
+Gemini-specific variables. Setting AI_PROVIDER=gemini requires all three
+credential/model fields. Invalid configuration prevents the provider from
+being created, while the API starts with a generic diagnostic.
+
+Use an ignored server environment file for any actual credentials. The
+provider sends only the validated title and description supplied by its
+caller. The contracts reject extra fields. Gemini responses are advisory
+drafts even when they pass validation. Live testing should use reviewed
+synthetic text.
+
+Run the provider suite from the repository root:
+
+```powershell
+npm.cmd run test:ai -w server
+```
+
+The suite injects provider responses and failures. It needs no Gemini key,
+database connection, or paid service.
+
+## AI categorization and priority
+
+In local development, set AI_PROVIDER=mock in server/.env and restart the
+server to try deterministic recommendations without a key. Open an incident
+as an Agent or Admin and choose **Generate recommendations**. Category and
+priority are independent drafts. Accept the suggestion, edit it before
+accepting, or reject it. Reviews are visible to staff in the incident's AI
+panel. Generate again if the source incident changes.
+
+Each uncached generation makes two bounded provider calls. The endpoint permits
+one generation in flight per workspace and four per server instance. Retry
+after an in-flight request completes. Normal incident operations remain
+available when the provider is disabled or returns an error.
+
+For live Gemini, the server requires explicit approval of reviewed synthetic
+incident text. GEMINI_APPROVED_INPUTS is a comma-separated list of
+workspace-uuid:incident-uuid:sha256-hex entries. Compute each digest from the
+UTF-8 serialization JSON.stringify([title, description]) using the exact
+stored title and description. Changing either field requires a new approval.
+Leave this setting empty to block live incident-text submission.
+
+Run the synthetic local integration suite after applying the forward migration:
+
+```powershell
+npm.cmd run db:migrate -w server
+npm.cmd run db:test:ai -w server
+```

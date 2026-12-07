@@ -5,6 +5,7 @@ import type { RequestTicket, SessionIdentity } from '../lib/requestScope'
 import { useRequestScope } from '../lib/useRequestScope'
 import type { ViewLocation } from '../lib/useRequestScope'
 import { loadIncident, postIncidentComment, readActivity, saveIncident } from './requests'
+import { AiTriage } from './AiTriage'
 import { categories, labels, priorities, transitions } from './model'
 import type { Assignee, Comment, Incident, IncidentEvent, Status, Timeline } from './model'
 
@@ -170,6 +171,8 @@ export function IncidentDetail({ path, back, staff, assignees, route, session, o
           <button>Save changes</button>
         </fieldset>
       </form>}
+      {staff && <AiTriage key={incident.id} path={path} version={incident.version} route={route} session={session}
+        locked={busy || loading} onSessionExpired={onSessionExpired} onReload={reloadIncident} />}
       <div className="incident-activity">
         <section>
           <h3>Conversation</h3>
