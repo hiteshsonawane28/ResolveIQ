@@ -25,7 +25,7 @@ export type IncidentEvent = {
 }
 export type Timeline = { comments: Comment[]; events: IncidentEvent[]; commentCursor: string | null; eventCursor: string | null }
 
-export function incidentLocation() {
-  const [, workspaceId, incidentId] = /^#workspace\/([0-9a-f-]+)\/incidents(?:\/([0-9a-f-]+))?$/i.exec(window.location.hash) ?? []
+export function incidentLocation(hash = window.location.hash) {
+  const [, workspaceId, incidentId] = /^#workspace\/([0-9a-f-]+)\/incidents(?:\/([0-9a-f-]+))?$/i.exec(hash) ?? []
   return { workspaceId, incidentId }
 }

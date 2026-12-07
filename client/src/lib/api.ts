@@ -1,12 +1,16 @@
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  readonly status: number
+
+  constructor(status: number, message: string) {
     super(message)
+    this.status = status
   }
 }
 
-export async function api<T>(path: string, method = 'GET', body?: object): Promise<T> {
+export async function api<T>(path: string, method = 'GET', body?: object, signal?: AbortSignal): Promise<T> {
   const response = await fetch('/api' + path, {
     method,
+    signal,
     headers: method === 'GET' ? undefined : {
       'Content-Type': 'application/json',
       'X-ResolveIQ-Request': '1',

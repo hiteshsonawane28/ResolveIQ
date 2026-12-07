@@ -1,6 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, ApiError } from '../lib/api'
+import type { RequestTicket, SessionIdentity } from '../lib/requestScope'
+import { useRequestScope } from '../lib/useRequestScope'
+import type { ViewLocation } from '../lib/useRequestScope'
+import { loadIncident, postIncidentComment, readActivity, saveIncident } from './requests'
 import { categories, labels, priorities, transitions } from './model'
 import type { Assignee, Comment, Incident, IncidentEvent, Status, Timeline } from './model'
 
@@ -12,7 +16,8 @@ const eventNames: Record<string, string> = {
 
 type Props = {
   path: string; back: string; staff: boolean; assignees: Assignee[]
-  onSessionExpired: (error: unknown) => void
+  route: ViewLocation; session: SessionIdentity
+  onSessionExpired: (identity: SessionIdentity, error: unknown) => void
 }
 
 function statusName(value: string | null | undefined) {
@@ -23,14 +28,16 @@ function when(time: string) {
   return new Date(time).toLocaleString()
 }
 
-export function IncidentDetail({ path, back, staff, assignees, onSessionExpired }: Props) {
+export function IncidentDetail({ path, back, staff, assignees, route, session, onSessionExpired }: Props) {
+  const requests = useRequestScope(route, session.signal)
+  const resolutionHint = useId()
   const [incident, setIncident] = useState<Incident>()
   const [status, setStatus] = useState<Status>()
   const [activity, setActivity] = useState<Timeline>({ comments: [], events: [], commentCursor: null, eventCursor: null })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [conflict, setConflict] = useState(false)
-  const [reload, setReload] = useState(0)
+  const [loading, setLoading] = useState(true)
 
   function assigneeName(id: string | null | undefined) {
     if (!id) return 'Unassigned'
@@ -38,54 +45,55 @@ export function IncidentDetail({ path, back, staff, assignees, onSessionExpired 
   }
 
   function report(error: unknown) {
-    if (error instanceof ApiError && error.status === 401) onSessionExpired(error)
+    if (error instanceof ApiError && error.status === 401) onSessionExpired(session, error)
     else setError(error instanceof Error ? error.message : 'Could not complete the request.')
   }
 
-  async function readActivity() {
-    const [comments, events] = await Promise.all([
-      api<{ comments: Comment[]; nextCursor: string | null }>(path + '/comments'),
-      api<{ events: IncidentEvent[]; nextCursor: string | null }>(path + '/events'),
-    ])
-    return { comments: comments.comments, events: events.events, commentCursor: comments.nextCursor, eventCursor: events.nextCursor }
-  }
-
-  useEffect(() => {
-    let mounted = true
-    Promise.all([api<{ incident: Incident }>(path), readActivity()]).then(([record, timeline]) => {
-      if (!mounted) return
-      setIncident(record.incident)
-      setStatus(record.incident.status)
+  function reloadIncident() {
+    void requests.run('detail', request => loadIncident(request, path, (record, timeline) => {
+      setIncident(record)
+      setStatus(record.status)
       setActivity(timeline)
       setConflict(false)
       setError('')
-    }).catch(error => { if (mounted) report(error) })
-    return () => { mounted = false }
-  }, [path, reload])
-
-  async function act(work: () => Promise<void>) {
-    setError('')
-    setBusy(true)
-    try { await work() }
-    catch (error) { report(error) }
-    finally { setBusy(false) }
+    }), {
+      start() { setLoading(true); setBusy(false) },
+      error: report,
+      finish: () => setLoading(false),
+    })
   }
 
-  async function save(event: FormEvent<HTMLFormElement>) {
+  useEffect(() => {
+    reloadIncident()
+    return () => requests.cancel('detail')
+  }, [path, requests])
+
+  function act(work: (request: RequestTicket) => Promise<void>) {
+    if (loading) return
+    void requests.run('detail', work, {
+      start() { setError(''); setBusy(true) },
+      error: report,
+      finish: () => setBusy(false),
+    })
+  }
+
+  async function refreshActivity(request: RequestTicket) {
+    if (!request.isCurrent()) return
+    const timeline = await readActivity(path, request.signal)
+    request.commit(() => setActivity(timeline))
+  }
+
+  function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!incident || conflict) return
     const form = new FormData(event.currentTarget)
     const patch = { ...Object.fromEntries(form), assigneeId: form.get('assigneeId') || null, version: incident.version }
-    await act(async () => {
-      try {
-        const { incident: saved } = await api<{ incident: Incident }>(path, 'PATCH', patch)
+    act(async request => {
+      await saveIncident(request, path, patch, saved => {
         setIncident(saved)
         setStatus(saved.status)
-      } catch (error) {
-        if (error instanceof ApiError && error.status === 409) setConflict(true)
-        throw error
-      }
-      setActivity(await readActivity())
+      }, () => setConflict(true))
+      await refreshActivity(request)
     })
   }
 
@@ -93,24 +101,27 @@ export function IncidentDetail({ path, back, staff, assignees, onSessionExpired 
     event.preventDefault()
     const form = event.currentTarget
     const body = Object.fromEntries(new FormData(form))
-    void act(async () => {
-      await api(path + '/comments', 'POST', body)
-      form.reset()
-      setActivity(await readActivity())
+    act(async request => {
+      await postIncidentComment(request, path, body, () => form.reset())
+      await refreshActivity(request)
     })
   }
 
   function more(kind: 'comments' | 'events') {
     const cursor = kind === 'comments' ? activity.commentCursor : activity.eventCursor
     if (!cursor) return
-    void act(async () => {
+    act(async request => {
       const url = path + '/' + kind + '?before=' + encodeURIComponent(cursor)
       if (kind === 'comments') {
-        const result = await api<{ comments: Comment[]; nextCursor: string | null }>(url)
-        setActivity(current => ({ ...current, comments: [...current.comments, ...result.comments], commentCursor: result.nextCursor }))
+        const result = await api<{ comments: Comment[]; nextCursor: string | null }>(url, 'GET', undefined, request.signal)
+        request.commit(() => setActivity(current => ({
+          ...current, comments: [...current.comments, ...result.comments], commentCursor: result.nextCursor,
+        })))
       } else {
-        const result = await api<{ events: IncidentEvent[]; nextCursor: string | null }>(url)
-        setActivity(current => ({ ...current, events: [...current.events, ...result.events], eventCursor: result.nextCursor }))
+        const result = await api<{ events: IncidentEvent[]; nextCursor: string | null }>(url, 'GET', undefined, request.signal)
+        request.commit(() => setActivity(current => ({
+          ...current, events: [...current.events, ...result.events], eventCursor: result.nextCursor,
+        })))
       }
     })
   }
@@ -118,7 +129,7 @@ export function IncidentDetail({ path, back, staff, assignees, onSessionExpired 
   return <section className="panel incident-desk">
     <a href={back}>Back to incidents</a>
     {error && <p role="alert" className="notice">{error} {(conflict || !incident) &&
-      <button disabled={busy} onClick={() => setReload(current => current + 1)}>Reload incident</button>}</p>}
+      <button disabled={busy || loading} onClick={reloadIncident}>Reload incident</button>}</p>}
     {!incident && !error && <p role="status">Loading incident…</p>}
     {incident && <>
       <p className="incident-number">{incident.number}</p>
@@ -128,7 +139,7 @@ export function IncidentDetail({ path, back, staff, assignees, onSessionExpired 
       {incident.resolution && <><h3>Resolution</h3><p className="incident-text">{incident.resolution}</p></>}
       {staff && <form key={incident.version} onSubmit={event => void save(event)}>
         <h3>Manage incident</h3>
-        <fieldset disabled={busy || conflict}>
+        <fieldset disabled={busy || loading || conflict}>
           <label>Title<input name="title" defaultValue={incident.title} required maxLength={160} /></label>
           <label>Description<textarea name="description" defaultValue={incident.description} required maxLength={4000} rows={3} /></label>
           <div className="incident-filters">
@@ -150,7 +161,10 @@ export function IncidentDetail({ path, back, staff, assignees, onSessionExpired 
             </select></label>
           </div>
           {status === 'RESOLVED' && incident.status !== 'RESOLVED' &&
-            <label>Resolution<textarea name="resolution" required maxLength={2000} /></label>}
+            <label>Reporter-visible resolution
+              <textarea name="resolution" required maxLength={2000} aria-describedby={resolutionHint} />
+              <small id={resolutionHint} className="muted">The Reporter can see this summary.</small>
+            </label>}
           {status === 'IN_PROGRESS' && ['RESOLVED', 'CLOSED'].includes(incident.status) &&
             <label>Reopening reason<textarea name="reason" required maxLength={1000} /></label>}
           <button>Save changes</button>
@@ -160,7 +174,7 @@ export function IncidentDetail({ path, back, staff, assignees, onSessionExpired 
         <section>
           <h3>Conversation</h3>
           <form onSubmit={comment}>
-            <fieldset disabled={busy}>
+            <fieldset disabled={busy || loading}>
               {staff && <label>Visibility<select name="visibility">
                 <option value="PUBLIC">Reply to reporter</option><option value="INTERNAL">Internal note</option>
               </select></label>}
@@ -172,7 +186,7 @@ export function IncidentDetail({ path, back, staff, assignees, onSessionExpired 
             <small>{item.visibility === 'INTERNAL' ? 'Internal note · ' : ''}{when(item.createdAt)}</small>
             <p className="incident-text">{item.body}</p>
           </li>)}</ul>
-          {activity.commentCursor && <button disabled={busy} onClick={() => more('comments')}>Older messages</button>}
+          {activity.commentCursor && <button disabled={busy || loading} onClick={() => more('comments')}>Older messages</button>}
         </section>
         <section>
           <h3>Activity</h3>
@@ -188,7 +202,7 @@ export function IncidentDetail({ path, back, staff, assignees, onSessionExpired 
             {item.details.reason && <p className="incident-text">{item.details.reason}</p>}
             {item.details.resolution && <p className="incident-text">{item.details.resolution}</p>}
           </li>)}</ul>
-          {activity.eventCursor && <button disabled={busy} onClick={() => more('events')}>Older activity</button>}
+          {activity.eventCursor && <button disabled={busy || loading} onClick={() => more('events')}>Older activity</button>}
         </section>
       </div>
     </>}
