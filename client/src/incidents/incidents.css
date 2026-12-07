@@ -1,0 +1,19 @@
+.incident-desk { margin-top: 18px; }
+.incident-desk a { color: #204f9c; }
+.incident-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.incident-heading h2 { margin: 0; }
+.incident-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0 12px; }
+.incident-desk textarea { width: 100%; resize: vertical; font: inherit; color: inherit; padding: 8px 12px; border: 1px solid #a6b6ce; border-radius: 7px; }
+.incident-create { margin: 16px 0 0; padding: 0 16px 16px; border: 1px solid #d7e0ed; border-radius: 8px; }
+.incident-list { list-style: none; margin: 10px 0; padding: 0; }
+.incident-list li { padding: 12px 0; border-top: 1px solid #d7e0ed; overflow-wrap: anywhere; }
+.incident-list li > a { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 14px; }
+.incident-list small { display: block; color: #445775; margin-top: 4px; }
+.incident-number { color: #445775; font-size: 14px; font-variant-numeric: tabular-nums; }
+.incident-meta { color: #445775; margin-left: auto; font-size: 14px; }
+.incident-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.incident-activity { display: grid; grid-template-columns: 1.3fr 1fr; gap: 24px; margin-top: 16px; }
+@media (max-width: 680px) {
+  .incident-activity { grid-template-columns: 1fr; gap: 8px; }
+  .incident-meta { margin-left: 0; }
+}

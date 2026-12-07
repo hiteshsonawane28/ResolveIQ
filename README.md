@@ -77,3 +77,70 @@ The integration test creates two uniquely named, temporary workspaces, exercises
 .\.local-postgres\pgsql\bin\pg_ctl.exe -D .local-postgres/data -l .local-postgres/postgres.log -w start
 .\.local-postgres\pgsql\bin\pg_ctl.exe -D .local-postgres/data -w stop
 ```
+
+## Authentication and workspaces
+
+The server needs a local JWT signing key as well as DATABASE_URL. Generate a
+random key once if server/.env does not already have JWT_SECRET. Keep the key
+private and reuse it between restarts so existing sessions stay valid.
+
+```powershell
+if (!(Select-String -LiteralPath server/.env -Pattern '^JWT_SECRET=' -Quiet)) {
+    $key = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+    Add-Content -LiteralPath server/.env -Value "`nJWT_SECRET=$key"
+}
+npm.cmd run db:generate -w server
+npm.cmd run db:migrate -w server
+npm.cmd run dev
+```
+
+Open http://127.0.0.1:5173, register, then create a workspace. The creator is its
+admin. Admins can update the workspace time zone and add already registered users
+by email as agents or reporters. Agents and reporters can open workspaces they
+belong to. Accounts added to a workspace can see it after signing in again or
+reloading the page.
+
+Passwords use bcrypt with a 12-character minimum and a 72-byte UTF-8 maximum.
+The signed JWT is stored in an HTTP-only, SameSite cookie for 30 minutes. The
+server checks its corresponding session in PostgreSQL on every protected
+request. Signing out revokes that session. In production, use HTTPS and
+NODE_ENV=production so the session cookie requires a secure connection.
+
+Express verifies active membership and the required role before setting a
+workspace ID for the database transaction. Membership queries are scoped to the
+signed-in user. The existing organization and settings policies isolate the
+selected workspace. Browser mutations use the same-origin API and require the
+X-ResolveIQ-Request header.
+
+```powershell
+npm.cmd run db:test -w server
+npm.cmd run db:test:auth -w server
+```
+
+Run both integration tests against the local development database. They create
+and remove their own fixtures.
+
+## Incident management
+
+Select a workspace and open **New incident**. New incidents start **Open**, with
+priority **P3**, category **Other**, and no assignee. Incident numbers start at
+INC-0001 in each workspace.
+
+Reporters can view their own incidents and post replies. Agents and Admins can
+assign incidents to active staff, change priority and category, move incidents
+through their lifecycle, and post internal notes. Resolving requires a summary.
+Reopening returns the incident to In progress and requires a reason.
+
+Use the activity panel to see status changes and other events. If somebody
+saves an incident while you are editing, reload the incident to review their
+changes before saving again.
+
+Run the incident integration suite against the local development database:
+
+```powershell
+npm.cmd run db:migrate -w server
+npm.cmd run db:test:incidents -w server
+npm.cmd run db:test:auth -w server
+npm.cmd run db:test -w server
+npm.cmd run build
+```

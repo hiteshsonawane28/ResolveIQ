@@ -1,0 +1,34 @@
+:root {
+  font-family: "Geist", system-ui, sans-serif;
+  color: #172845;
+  background: #f2f5f9;
+  font-synthesis: none;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { width: min(940px, calc(100% - 32px)); margin: 36px auto; }
+header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }
+h1 { font-size: 26px; letter-spacing: -.04em; }
+h2 { margin: 0 0 12px; font-size: 21px; overflow-wrap: anywhere; }
+.panel { background: white; border: 1px solid #d7e0ed; border-radius: 14px; padding: 24px; min-width: 0; }
+.sign-in { max-width: 420px; margin: 44px auto; }
+.workspace-layout { display: grid; grid-template-columns: 1fr 1.35fr; gap: 16px; align-items: start; }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+label { display: grid; gap: 6px; margin: 14px 0; font-size: 14px; font-weight: 600; }
+input, select, button { font: inherit; min-height: 40px; border: 1px solid #a6b6ce; border-radius: 7px; padding: 8px 12px; background: white; color: inherit; }
+input, select { width: 100%; }
+button { cursor: pointer; font-weight: 600; }
+button:disabled { opacity: .65; cursor: wait; }
+button.primary { background: #204f9c; color: white; border-color: #204f9c; }
+button.link { padding-left: 0; border: 0; margin-top: 12px; color: #204f9c; }
+:focus-visible { outline: 2px solid #204f9c; outline-offset: 2px; }
+.muted { color: #445775; overflow-wrap: anywhere; }
+.notice { background: #e1edff; border-radius: 7px; padding: 10px 14px; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; font-size: 14px; }
+dd { margin: 0; text-transform: none; }
+form + form { margin-top: 20px; }
+@media (max-width: 680px) {
+  .workspace-layout { grid-template-columns: 1fr; }
+  main { margin-top: 16px; }
+}
+.connection { margin: -10px 0 0; font-size: 13px; color: #445775; }

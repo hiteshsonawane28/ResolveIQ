@@ -12,6 +12,9 @@ model Organization {
   slug     String             @unique
   name     String
   settings WorkspaceSettings?
+  members  Membership[]
+  incidentCounter IncidentCounter?
+  incidents Incident[]
 
   @@map("organizations")
 }
@@ -22,4 +25,165 @@ model WorkspaceSettings {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@map("workspace_settings")
+}
+
+enum WorkspaceRole {
+  ADMIN
+  AGENT
+  REPORTER
+
+  @@map("workspace_role")
+}
+
+model User {
+  id           String       @id @default(uuid()) @db.Uuid
+  email        String       @unique
+  displayName  String       @map("display_name")
+  passwordHash String       @map("password_hash")
+  memberships  Membership[]
+  sessions     Session[]
+
+  @@map("users")
+}
+
+model Session {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model Membership {
+  organizationId String        @map("organization_id") @db.Uuid
+  userId         String        @map("user_id") @db.Uuid
+  role           WorkspaceRole
+  active         Boolean       @default(true)
+  reportedIncidents Incident[] @relation("IncidentReporter")
+  assignedIncidents Incident[] @relation("IncidentAssignee")
+  incidentComments IncidentComment[]
+  incidentEvents IncidentEvent[]
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([organizationId, userId])
+  @@index([userId])
+  @@map("memberships")
+}
+
+enum IncidentStatus {
+  OPEN
+  ACKNOWLEDGED
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+
+  @@map("incident_status")
+}
+
+enum IncidentPriority {
+  P1
+  P2
+  P3
+  P4
+
+  @@map("incident_priority")
+}
+
+enum IncidentCategory {
+  ACCESS
+  HARDWARE
+  SOFTWARE
+  NETWORK
+  OTHER
+
+  @@map("incident_category")
+}
+
+enum IncidentVisibility {
+  PUBLIC
+  INTERNAL
+
+  @@map("incident_visibility")
+}
+
+enum IncidentEventType {
+  CREATED
+  DETAILS_CHANGED
+  CLASSIFICATION_CHANGED
+  ASSIGNMENT_CHANGED
+  STATUS_CHANGED
+  COMMENT_ADDED
+  INTERNAL_NOTE_ADDED
+
+  @@map("incident_event_type")
+}
+
+model IncidentCounter {
+  organizationId String       @id @map("organization_id") @db.Uuid
+  nextNumber     Int          @map("next_number")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("incident_counters")
+}
+
+model Incident {
+  id             String           @id @default(uuid()) @db.Uuid
+  organizationId String           @map("organization_id") @db.Uuid
+  number         Int
+  title          String
+  description    String
+  reporterId     String           @map("reporter_id") @db.Uuid
+  assigneeId     String?          @map("assignee_id") @db.Uuid
+  priority       IncidentPriority @default(P3)
+  category       IncidentCategory @default(OTHER)
+  status         IncidentStatus   @default(OPEN)
+  resolution     String?
+  version        Int              @default(1)
+  createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  reporter       Membership       @relation("IncidentReporter", fields: [organizationId, reporterId], references: [organizationId, userId], onDelete: NoAction)
+  assignee       Membership?      @relation("IncidentAssignee", fields: [organizationId, assigneeId], references: [organizationId, userId], onDelete: NoAction)
+  comments       IncidentComment[]
+  events         IncidentEvent[]
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, number])
+  @@index([organizationId, reporterId, number])
+  @@map("incidents")
+}
+
+model IncidentComment {
+  id             String             @id @default(uuid()) @db.Uuid
+  organizationId String             @map("organization_id") @db.Uuid
+  incidentId     String             @map("incident_id") @db.Uuid
+  authorId       String             @map("author_id") @db.Uuid
+  body           String
+  visibility     IncidentVisibility @default(PUBLIC)
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  incident       Incident           @relation(fields: [organizationId, incidentId], references: [organizationId, id], onDelete: Cascade)
+  author         Membership         @relation(fields: [organizationId, authorId], references: [organizationId, userId], onDelete: NoAction)
+
+  @@index([organizationId, incidentId, createdAt, id], map: "incident_comments_org_incident_cursor_idx")
+  @@map("incident_comments")
+}
+
+model IncidentEvent {
+  id             String             @id @default(uuid()) @db.Uuid
+  organizationId String             @map("organization_id") @db.Uuid
+  incidentId     String             @map("incident_id") @db.Uuid
+  actorId        String             @map("actor_id") @db.Uuid
+  type           IncidentEventType
+  visibility     IncidentVisibility
+  details        Json
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  incident       Incident           @relation(fields: [organizationId, incidentId], references: [organizationId, id], onDelete: Cascade)
+  actor          Membership         @relation(fields: [organizationId, actorId], references: [organizationId, userId], onDelete: NoAction)
+
+  @@index([organizationId, incidentId, createdAt, id], map: "incident_events_org_incident_cursor_idx")
+  @@map("incident_events")
 }
