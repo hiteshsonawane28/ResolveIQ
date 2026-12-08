@@ -153,11 +153,28 @@ model Incident {
   comments       IncidentComment[]
   events         IncidentEvent[]
   recommendations IncidentAiRecommendation[]
+  embeddings     IncidentEmbedding[]
 
   @@unique([organizationId, id])
   @@unique([organizationId, number])
   @@index([organizationId, reporterId, number])
   @@map("incidents")
+}
+
+model IncidentEmbedding {
+  id                    String   @id @default(uuid()) @db.Uuid
+  organizationId        String   @map("organization_id") @db.Uuid
+  incidentId            String   @map("incident_id") @db.Uuid
+  embedding             Float[]  @db.Real
+  embeddingModel        String   @map("embedding_model")
+  inputFormatVersion    Int      @map("input_format_version")
+  sourceTextFingerprint String   @map("source_text_fingerprint")
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  incident              Incident @relation(fields: [organizationId, incidentId], references: [organizationId, id], onDelete: Cascade, map: "incident_embeddings_incident_fkey")
+
+  @@unique([organizationId, incidentId, embeddingModel, inputFormatVersion], map: "incident_embeddings_scope_model_format_key")
+  @@map("incident_embeddings")
 }
 
 model IncidentComment {
