@@ -11,12 +11,18 @@ export interface IncidentEmbeddingProvider {
   embed(approvedText: string): Promise<readonly number[]>
 }
 
-export function prepareIncidentEmbeddingText(incident: { title: string; description: string }) {
+type IncidentText = { title: string; description: string }
+
+export function fingerprintIncidentText({ title, description }: IncidentText) {
+  return createHash('sha256').update(JSON.stringify([title, description])).digest('hex')
+}
+
+export function prepareIncidentEmbeddingText(incident: IncidentText) {
   const { title, description } = incident
   const normalizedTitle = normalize(textField(title, 'Incident title', 1, 160))
   const normalizedDescription = normalize(textField(description, 'Incident description', 1, 4000))
   // Bind approval to the exact source fields, even when their normalized text is unchanged.
-  const sourceTextFingerprint = createHash('sha256').update(JSON.stringify([title, description])).digest('hex')
+  const sourceTextFingerprint = fingerprintIncidentText(incident)
   return { text: `${normalizedTitle}\n${normalizedDescription}`, sourceTextFingerprint, inputFormatVersion }
 }
 

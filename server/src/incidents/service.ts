@@ -20,9 +20,13 @@ export function staffOnly(scope: IncidentScope) {
 export function incidentView(incident: Incident, role: WorkspaceRole) {
   const { organizationId: _organizationId, number, assigneeId, ...record } = incident
   return {
-    ...record, number: 'INC-' + String(number).padStart(4, '0'),
+    ...record, number: formatIncidentNumber(number),
     ...(role !== 'REPORTER' && { assigneeId }),
   }
+}
+
+export function formatIncidentNumber(number: number) {
+  return 'INC-' + String(number).padStart(4, '0')
 }
 
 export function enumValue<T extends string>(input: unknown, values: Record<string, T>, label: string): T {

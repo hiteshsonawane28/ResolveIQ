@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client'
 
 export const embeddingDimensions = 768
 
-type EmbeddingKey = Pick<Prisma.IncidentEmbeddingUncheckedCreateInput,
+export type EmbeddingKey = Pick<Prisma.IncidentEmbeddingUncheckedCreateInput,
   'organizationId' | 'incidentId' | 'embeddingModel' | 'inputFormatVersion'>
 
 export function validateIncidentEmbedding(input: unknown): number[] {

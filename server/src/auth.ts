@@ -66,6 +66,17 @@ export function createAuth(db: PrismaClient, secret: string, secure: boolean) {
     })
   }
 
+  // Call after acquiring the incident lock. FOR SHARE conflicts with logout's revocation update.
+  async function lockActiveSession(tx: Prisma.TransactionClient, userId: string, sessionId: string) {
+    const [active] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM public.sessions
+      WHERE id = ${sessionId}::uuid AND user_id = ${userId}::uuid
+        AND revoked_at IS NULL AND expires_at > clock_timestamp()
+      FOR SHARE
+    `
+    if (!active) throw new HttpError(401, 'Sign in to continue.')
+  }
+
   const router = Router()
   const attempts = rateLimit({
     windowMs: 15 * 60 * 1000, limit: 25, standardHeaders: 'draft-8', legacyHeaders: false,
@@ -123,7 +134,7 @@ export function createAuth(db: PrismaClient, secret: string, secure: boolean) {
     }
     response.clearCookie(cookieName, cookie).sendStatus(204)
   })
-  return { router, asUser }
+  return { router, asUser, lockActiveSession }
 }
 
 export type Auth = ReturnType<typeof createAuth>

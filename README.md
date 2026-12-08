@@ -218,3 +218,38 @@ Run the synthetic local integration suite after applying the forward migration:
 npm.cmd run db:migrate -w server
 npm.cmd run db:test:ai -w server
 ```
+
+## Similar incident search
+
+Agents and Admins can send `GET /api/workspaces/:workspaceId/incidents/:incidentId/ai/similar`
+with their session cookie and `X-ResolveIQ-Request: 1`. The search uses the local
+deterministic mock on the source title and description. A GET can populate its
+embedding cache. HEAD returns `405` and leaves the cache alone.
+
+Search ranks up to five matches from a bounded pool of eligible cached embeddings
+in the active workspace. `SIMILAR_INCIDENT_CANDIDATE_LIMIT` defaults to 100 and
+accepts integers from 5 to 250. Candidates are selected in incident ID order
+after filtering for the current model, input format, and text fingerprint. Exact
+cosine ranking on that pool can miss a better match outside it. An incident with
+no current embedding cannot appear, so a workspace with an empty cache returns
+an empty list. Searching from an incident makes its embedding available for
+future searches. The endpoint does not backfill the workspace.
+
+Each server process permits 12 requests per minute and one in-flight search per
+signed-in account across all workspaces, with at most four searches running in
+the process. Limits include requests denied after the rate check. A limit
+returns a generic `429`.
+
+Candidate retrieval and scoring run before the final source lock. The final
+transaction locks the source and revalidates the session under a shared row
+lock. It then reads active staff membership again and checks the source version
+and fingerprint before any cache write. The fresh membership read under those
+locks is the authorization point. A session revocation that commits before the
+session check is denied. The check does not guarantee against changes after the
+authorization transaction finishes.
+
+Run the synthetic regression suite against the guarded isolated database:
+
+```powershell
+npm.cmd run db:test:similar -w server
+```
