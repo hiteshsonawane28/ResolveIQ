@@ -13,6 +13,7 @@
     "db:test:auth": "node --experimental-strip-types scripts/test-auth.mjs",
     "db:test:incidents": "node --experimental-strip-types scripts/test-incidents.mjs",
     "db:test:similar": "node --experimental-strip-types scripts/test-similar-incidents.mjs",
+    "db:test:backfill": "node --experimental-strip-types scripts/test-embedding-backfill.mjs",
     "test:ai": "node --experimental-strip-types --test scripts/test-ai-provider.mjs",
     "db:test:ai": "node --experimental-strip-types scripts/test-ai-triage.mjs"
   },

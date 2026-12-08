@@ -3,7 +3,7 @@ import { textField } from '../http.ts'
 import { AiProviderError } from './errors.ts'
 import { validateIncidentEmbedding } from './incident-embedding.ts'
 
-const inputFormatVersion = 1
+export const incidentEmbeddingInputFormatVersion = 1
 
 export interface IncidentEmbeddingProvider {
   readonly provider: string
@@ -23,7 +23,7 @@ export function prepareIncidentEmbeddingText(incident: IncidentText) {
   const normalizedDescription = normalize(textField(description, 'Incident description', 1, 4000))
   // Bind approval to the exact source fields, even when their normalized text is unchanged.
   const sourceTextFingerprint = fingerprintIncidentText(incident)
-  return { text: `${normalizedTitle}\n${normalizedDescription}`, sourceTextFingerprint, inputFormatVersion }
+  return { text: `${normalizedTitle}\n${normalizedDescription}`, sourceTextFingerprint, inputFormatVersion: incidentEmbeddingInputFormatVersion }
 }
 
 function normalize(text: string) {

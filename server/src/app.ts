@@ -3,6 +3,8 @@ import type { PrismaClient } from '@prisma/client'
 import express from 'express'
 import type { ErrorRequestHandler } from 'express'
 import { createAuth } from './auth.ts'
+import { embeddingBackfillRoutes } from './ai/embedding-backfill-routes.ts'
+import type { EmbeddingBackfillOptions } from './ai/embedding-backfill-routes.ts'
 import { similarIncidentRoutes } from './ai/similar-incident-routes.ts'
 import type { SimilarSearchOptions } from './ai/similar-incident-routes.ts'
 import { triageRoutes } from './ai/triage-routes.ts'
@@ -13,7 +15,7 @@ import { workspaceRoutes } from './workspaces.ts'
 
 export function createApp(
   db: PrismaClient, secret: string, secureCookies: boolean, ai: AiTriageRuntime | null = null,
-  similarSearch?: SimilarSearchOptions,
+  similarSearch?: SimilarSearchOptions, embeddingBackfill?: EmbeddingBackfillOptions,
 ) {
   const app = express()
   app.disable('x-powered-by')
@@ -33,6 +35,7 @@ export function createApp(
   const auth = createAuth(db, secret, secureCookies)
   app.use('/api/auth', auth.router)
   app.use('/api/workspaces/:workspaceId', incidentRoutes(auth))
+  app.use('/api/workspaces/:workspaceId', embeddingBackfillRoutes(auth, secret, embeddingBackfill))
   app.use('/api/workspaces/:workspaceId/incidents/:incidentId', triageRoutes(auth, ai))
   app.use('/api/workspaces/:workspaceId/incidents/:incidentId', similarIncidentRoutes(auth, similarSearch))
   app.use('/api/workspaces', workspaceRoutes(auth))

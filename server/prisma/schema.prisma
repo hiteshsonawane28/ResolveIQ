@@ -15,6 +15,7 @@ model Organization {
   members  Membership[]
   incidentCounter IncidentCounter?
   incidents Incident[]
+  embeddingBackfills EmbeddingBackfillJob[]
 
   @@map("organizations")
 }
@@ -154,6 +155,7 @@ model Incident {
   events         IncidentEvent[]
   recommendations IncidentAiRecommendation[]
   embeddings     IncidentEmbedding[]
+  embeddingBackfillItems EmbeddingBackfillItem[]
 
   @@unique([organizationId, id])
   @@unique([organizationId, number])
@@ -175,6 +177,65 @@ model IncidentEmbedding {
 
   @@unique([organizationId, incidentId, embeddingModel, inputFormatVersion], map: "incident_embeddings_scope_model_format_key")
   @@map("incident_embeddings")
+}
+
+enum EmbeddingBackfillState {
+  OPEN
+  COMPLETED
+  CANCELLED
+  EXPIRED
+
+  @@map("embedding_backfill_state")
+}
+
+enum EmbeddingBackfillItemState {
+  REVIEW
+  APPROVED
+  NEEDS_REVIEW
+  CURRENT
+  REFRESHED
+  FAILED
+  SKIPPED
+
+  @@map("embedding_backfill_item_state")
+}
+
+model EmbeddingBackfillJob {
+  id                 String                 @id @default(uuid()) @db.Uuid
+  organizationId     String                 @map("organization_id") @db.Uuid
+  createdBy          String                 @map("created_by") @db.Uuid
+  embeddingModel     String                 @map("embedding_model")
+  inputFormatVersion Int                    @map("input_format_version")
+  state              EmbeddingBackfillState @default(OPEN)
+  watermark          Int
+  cursor             Int
+  scanned            Int                    @default(0)
+  leaseToken         String?                @map("lease_token") @db.Uuid
+  leaseExpiresAt     DateTime?              @map("lease_expires_at") @db.Timestamptz(3)
+  createdAt          DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  organization       Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  items              EmbeddingBackfillItem[]
+
+  @@unique([organizationId, id], map: "embedding_backfill_jobs_scope_key")
+  @@map("embedding_backfill_jobs")
+}
+
+model EmbeddingBackfillItem {
+  organizationId  String                     @map("organization_id") @db.Uuid
+  jobId           String                     @map("job_id") @db.Uuid
+  incidentId      String                     @map("incident_id") @db.Uuid
+  fingerprint     String
+  state           EmbeddingBackfillItemState @default(REVIEW)
+  attempts        Int                        @default(0)
+  nextAttemptAt   DateTime?                  @map("next_attempt_at") @db.Timestamptz(3)
+  failureCode     String?                    @map("failure_code")
+  job             EmbeddingBackfillJob       @relation(fields: [organizationId, jobId], references: [organizationId, id], onDelete: Cascade, map: "embedding_backfill_items_job_fkey")
+  incident        Incident                   @relation(fields: [organizationId, incidentId], references: [organizationId, id], onDelete: Cascade, map: "embedding_backfill_items_incident_fkey")
+
+  @@id([organizationId, jobId, incidentId])
+  @@index([organizationId, incidentId], map: "embedding_backfill_items_incident_idx")
+  @@map("embedding_backfill_items")
 }
 
 model IncidentComment {
