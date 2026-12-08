@@ -58,20 +58,31 @@ The root pins the official WebAssembly distribution of Rollup because Windows Ap
 
 The database foundation has two tables. An organization represents a workspace. Its settings row belongs to that organization through a foreign key. PostgreSQL enforces row-level security on both tables. The Express health endpoint continues to report process health independently.
 
-For a fresh local setup, install the official PostgreSQL 18 Windows binaries under `.local-postgres/pgsql` in the project root (bin, lib, and share). The initialization script creates a dedicated cluster on loopback port 55432, a development database, two database roles and randomly generated local credentials. Run from the root in PowerShell before creating database environment files.
+## Isolated database commands
+
+Repository migration and database fixture commands run only against
+`resolveiq_stage3` on `127.0.0.1:55433`. The target guard checks the configured URL
+before connecting, then verifies the live server, database marker and restricted
+role before allowing migrations or fixture writes.
 
 ```powershell
-.\server\scripts\init-local-postgres.ps1
 npm.cmd run db:generate -w server
+npm.cmd run db:status -w server
 npm.cmd run db:migrate -w server
 npm.cmd run db:test -w server
 ```
 
-For an existing cluster, provision a database owned by a migration login and create a restricted login named `resolveiq_app`. Give that login database connection rights. Set DATABASE_URL in server/.env for the application and separately in server/.env.migrate for migrations. Keep both files private. Run the three npm commands above.
+The isolated tooling reads `resolveiq-app.env` and `resolveiq-migrate.env`
+from the ignored `.local-postgres/credentials` directory by default. To keep
+using an existing private credential directory, set
+`$env:RESOLVEIQ_ISOLATED_CREDENTIALS_DIR` in PowerShell to its path. Absolute
+paths are accepted. Relative paths are resolved from the repository root.
+Keep the files private. The regular application launch scripts continue to
+read `server/.env`.
 
 The migration role creates tables and policies. The restricted application role reads its organization and manages its settings. Server code passes a trusted workspace ID to withWorkspace for one transaction. Missing context grants access to zero workspace rows. A later authentication layer must verify membership before choosing that ID.
 
-The integration test creates two uniquely named, temporary workspaces, exercises the restricted login and removes only its own fixtures. Run it against a local development database. To restart or stop this project-local database:
+The integration test creates two uniquely named, temporary workspaces, exercises the restricted login and removes only its own fixtures. The legacy project-local PostgreSQL cluster on port 55432 is separate from these commands. Its existing start and stop commands are:
 
 ```powershell
 .\.local-postgres\pgsql\bin\pg_ctl.exe -D .local-postgres/data -l .local-postgres/postgres.log -w start

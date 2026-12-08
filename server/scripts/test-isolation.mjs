@@ -1,14 +1,9 @@
 import assert from 'node:assert/strict'
-import { parseEnv } from 'node:util'
-import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { PrismaClient } from '@prisma/client'
 import { withWorkspace } from '../src/db/workspace.ts'
+import { connectIsolatedFixtureDatabases } from './isolated-db.mjs'
 
-const app = new PrismaClient()
-const migrationEnv = parseEnv(readFileSync(new URL('../.env.migrate', import.meta.url), 'utf8'))
-if (!migrationEnv.DATABASE_URL) throw new Error('Missing migration connection')
-const owner = new PrismaClient({ datasourceUrl: migrationEnv.DATABASE_URL })
+const { db: app, owner } = await connectIsolatedFixtureDatabases()
 const ids = [randomUUID(), randomUUID()]
 const created = []
 try {

@@ -7,12 +7,13 @@
     "build": "tsc",
     "start": "node --env-file-if-exists=.env dist/index.js",
     "db:generate": "prisma generate",
-    "db:migrate": "node --env-file=.env.migrate ../node_modules/prisma/build/index.js migrate deploy",
-    "db:test": "node --env-file=.env --experimental-strip-types scripts/test-isolation.mjs",
-    "db:test:auth": "node --env-file=.env --experimental-strip-types scripts/test-auth.mjs",
-    "db:test:incidents": "node --env-file=.env --experimental-strip-types scripts/test-incidents.mjs",
+    "db:migrate": "node scripts/migrate-isolated-db.mjs deploy",
+    "db:status": "node scripts/migrate-isolated-db.mjs status",
+    "db:test": "node --experimental-strip-types scripts/test-isolation.mjs",
+    "db:test:auth": "node --experimental-strip-types scripts/test-auth.mjs",
+    "db:test:incidents": "node --experimental-strip-types scripts/test-incidents.mjs",
     "test:ai": "node --experimental-strip-types --test scripts/test-ai-provider.mjs",
-    "db:test:ai": "node --env-file=.env --experimental-strip-types scripts/test-ai-triage.mjs"
+    "db:test:ai": "node --experimental-strip-types scripts/test-ai-triage.mjs"
   },
   "dependencies": {
     "@google/genai": "3.7.0",

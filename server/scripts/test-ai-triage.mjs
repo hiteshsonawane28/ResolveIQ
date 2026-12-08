@@ -1,27 +1,15 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { once } from 'node:events'
-import { parseEnv } from 'node:util'
-import { PrismaClient } from '@prisma/client'
 import { createApp } from '../src/app.ts'
 import { createMockProvider } from '../src/ai/mock-provider.ts'
 import { readTriageRuntime, triageFingerprint } from '../src/ai/triage-runtime.ts'
 import { reviewRecommendation } from '../src/ai/triage-service.ts'
 import { setContext } from '../src/db/context.ts'
 import { withWorkspace } from '../src/db/workspace.ts'
+import { connectIsolatedFixtureDatabases } from './isolated-db.mjs'
 
-const ownerUrl = parseEnv(readFileSync(new URL('../.env.migrate', import.meta.url), 'utf8')).DATABASE_URL
-const appUrl = new URL(process.env.DATABASE_URL)
-const migrationUrl = new URL(ownerUrl)
-for (const [url, role] of [[appUrl, 'resolveiq_app'], [migrationUrl, 'resolveiq_migrate']]) {
-  assert.ok(url.protocol === 'postgresql:' && url.hostname === '127.0.0.1' &&
-    url.port === '55432' && url.pathname === '/resolveiq' && url.username === role,
-  'Run this fixture suite only against the dedicated local ResolveIQ database.')
-}
-appUrl.searchParams.set('connection_limit', '6')
-const db = new PrismaClient({ datasourceUrl: appUrl.toString() })
-const owner = new PrismaClient({ datasourceUrl: ownerUrl })
+const { db, owner } = await connectIsolatedFixtureDatabases(6)
 const fixture = createMockProvider()
 const calls = []
 let badPriority = false

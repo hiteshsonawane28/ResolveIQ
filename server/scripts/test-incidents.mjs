@@ -1,20 +1,13 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { once } from 'node:events'
-import { parseEnv } from 'node:util'
-import { PrismaClient } from '@prisma/client'
 import { createApp } from '../src/app.ts'
 import { setContext } from '../src/db/context.ts'
 import { withWorkspace } from '../src/db/workspace.ts'
 import { createIncident } from '../src/incidents/service.ts'
+import { connectIsolatedFixtureDatabases } from './isolated-db.mjs'
 
-const ownerUrl = parseEnv(readFileSync(new URL('../.env.migrate', import.meta.url), 'utf8')).DATABASE_URL
-if (!ownerUrl || !process.env.DATABASE_URL) throw new Error('Missing local database configuration')
-const appUrl = new URL(process.env.DATABASE_URL)
-appUrl.searchParams.set('connection_limit', '6')
-const db = new PrismaClient({ datasourceUrl: appUrl.toString() })
-const owner = new PrismaClient({ datasourceUrl: ownerUrl })
+const { db, owner } = await connectIsolatedFixtureDatabases(6)
 const server = createApp(db, randomBytes(32).toString('hex'), false).listen(0, '127.0.0.1')
 const users = []
 const workspaces = []
