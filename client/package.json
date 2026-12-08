@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test:incidents": "node --experimental-strip-types --test scripts/test-incident-requests.mjs"
+    "test:incidents": "node --experimental-strip-types --test scripts/test-incident-requests.mjs",
+    "test:similar": "node --experimental-strip-types --test scripts/test-similar-incidents.mjs"
   },
   "dependencies": {
     "react": "^19.2.0",

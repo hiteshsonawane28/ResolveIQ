@@ -6,6 +6,7 @@ import { useRequestScope } from '../lib/useRequestScope'
 import type { ViewLocation } from '../lib/useRequestScope'
 import { loadIncident, postIncidentComment, readActivity, saveIncident } from './requests'
 import { AiTriage } from './AiTriage'
+import { SimilarIncidents } from './SimilarIncidents'
 import { categories, labels, priorities, transitions } from './model'
 import type { Assignee, Comment, Incident, IncidentEvent, Status, Timeline } from './model'
 
@@ -16,7 +17,7 @@ const eventNames: Record<string, string> = {
 }
 
 type Props = {
-  path: string; back: string; staff: boolean; assignees: Assignee[]
+  path: string; back: string; role: string; assignees: Assignee[]
   route: ViewLocation; session: SessionIdentity
   onSessionExpired: (identity: SessionIdentity, error: unknown) => void
 }
@@ -29,7 +30,8 @@ function when(time: string) {
   return new Date(time).toLocaleString()
 }
 
-export function IncidentDetail({ path, back, staff, assignees, route, session, onSessionExpired }: Props) {
+export function IncidentDetail({ path, back, role, assignees, route, session, onSessionExpired }: Props) {
+  const staff = role !== 'REPORTER'
   const requests = useRequestScope(route, session.signal)
   const resolutionHint = useId()
   const [incident, setIncident] = useState<Incident>()
@@ -173,6 +175,8 @@ export function IncidentDetail({ path, back, staff, assignees, route, session, o
       </form>}
       {staff && <AiTriage key={incident.id} path={path} version={incident.version} route={route} session={session}
         locked={busy || loading} onSessionExpired={onSessionExpired} onReload={reloadIncident} />}
+      <SimilarIncidents role={role} path={path} back={back} route={route} session={session}
+        onSessionExpired={onSessionExpired} />
       <div className="incident-activity">
         <section>
           <h3>Conversation</h3>

@@ -23,3 +23,10 @@
 .ai-triage h4 { margin: 0 0 10px; }
 .ai-triage-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .ai-triage details { margin: 14px 0; }
+
+.similar-incidents { margin-top: 24px; }
+.similar-incidents .incident-heading { flex-wrap: wrap; }
+.similar-incidents h3 { margin: 0; }
+.similar-incident-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; color: #445775; font-size: 14px; }
+.incident-badge { padding: 2px 8px; background: #f2f5f9; border: 1px solid #d7e0ed; border-radius: 7px; }
+.similar-incident-score { font-weight: 600; font-variant-numeric: tabular-nums; }

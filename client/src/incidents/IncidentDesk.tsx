@@ -110,7 +110,7 @@ export function IncidentDesk({ workspace, route, session, onSessionExpired }: Pr
 
   if (detail) {
     return <IncidentDetail key={detail} path={path + '/incidents/' + detail} back={href}
-      route={route} session={session} staff={staff} assignees={assignees} onSessionExpired={onSessionExpired} />
+      route={route} session={session} role={workspace.role} assignees={assignees} onSessionExpired={onSessionExpired} />
   }
 
   return <section className="panel incident-desk">

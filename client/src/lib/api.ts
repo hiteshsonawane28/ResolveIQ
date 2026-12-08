@@ -7,11 +7,13 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, method = 'GET', body?: object, signal?: AbortSignal): Promise<T> {
+export async function api<T>(
+  path: string, method = 'GET', body?: object, signal?: AbortSignal, options?: { protectedRead?: boolean },
+): Promise<T> {
   const response = await fetch('/api' + path, {
     method,
     signal,
-    headers: method === 'GET' ? undefined : {
+    headers: method === 'GET' ? (options?.protectedRead ? { 'X-ResolveIQ-Request': '1' } : undefined) : {
       'Content-Type': 'application/json',
       'X-ResolveIQ-Request': '1',
     },
