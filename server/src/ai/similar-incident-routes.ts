@@ -4,12 +4,11 @@ import type { Auth } from '../auth.ts'
 import { HttpError } from '../http.ts'
 import { findIncident, staffOnly } from '../incidents/service.ts'
 import { openWorkspace } from '../workspace-access.ts'
-import { fingerprintIncidentText, generateIncidentEmbedding, prepareIncidentEmbeddingText } from './embedding-provider.ts'
 import type { IncidentEmbeddingProvider } from './embedding-provider.ts'
 import { AiProviderError } from './errors.ts'
-import { saveIncidentEmbedding } from './incident-embedding.ts'
-import { mockEmbeddingProvider } from './mock-embedding-provider.ts'
-import { rankSimilarIncidents, readCurrentEmbedding, readSimilarCandidates } from './similar-incident-service.ts'
+import { readCurrentEmbedding } from './incident-embedding.ts'
+import { generateMockIncidentEmbedding, prepareMockIncidentEmbedding, storeMockIncidentEmbedding } from './mock-incident-embedding.ts'
+import { rankSimilarIncidents, readSimilarCandidates } from './similar-incident-service.ts'
 import { assertCurrentVersion, lockIncident } from './triage-service.ts'
 
 export type SimilarSearchOptions = {
@@ -19,7 +18,6 @@ export type SimilarSearchOptions = {
 
 export function similarIncidentRoutes(auth: Auth, options: SimilarSearchOptions = {}) {
   const router = Router({ mergeParams: true })
-  const provider = { ...mockEmbeddingProvider, embed: options.embed ?? mockEmbeddingProvider.embed }
   const candidateLimit = options.candidateLimit ?? Number(process.env.SIMILAR_INCIDENT_CANDIDATE_LIMIT ?? 100)
   if (!Number.isInteger(candidateLimit) || candidateLimit < 5 || candidateLimit > 250) {
     throw new Error('SIMILAR_INCIDENT_CANDIDATE_LIMIT must be an integer between 5 and 250.')
@@ -55,41 +53,32 @@ export function similarIncidentRoutes(auth: Auth, options: SimilarSearchOptions 
       const incidentId = params.incidentId ?? ''
       if (Object.keys(request.query).length) throw new HttpError(400, 'Similar incident search does not accept query parameters.')
 
-      const { version, prepared, key, cached } = await auth.asUser(request, async (tx, userId) => {
+      const { version, snapshot, cached } = await auth.asUser(request, async (tx, userId) => {
         const scope = await openWorkspace(tx, userId, workspaceId)
         staffOnly(scope)
         const incident = await findIncident(tx, scope, incidentId)
-        const prepared = prepareIncidentEmbeddingText(incident)
-        const key = {
-          organizationId: scope.organizationId, incidentId: incident.id,
-          embeddingModel: provider.model, inputFormatVersion: prepared.inputFormatVersion,
-        }
-        const cached = await readCurrentEmbedding(tx, key, prepared.sourceTextFingerprint)
-        return { version: incident.version, prepared, key, cached }
+        const snapshot = prepareMockIncidentEmbedding(incident)
+        const cached = await readCurrentEmbedding(tx, snapshot.key, snapshot.fingerprint)
+        return { version: incident.version, snapshot, cached }
       })
 
       // The provider and scoring run outside transactions. Candidate retrieval never holds the source lock.
-      const embedding = cached ?? await generateIncidentEmbedding(provider, prepared.text)
+      const embedding = cached?.embedding ?? await generateMockIncidentEmbedding(snapshot, options.embed)
       const candidates = await auth.asUser(request, async (tx, userId) => {
         const scope = await openWorkspace(tx, userId, workspaceId)
         staffOnly(scope)
-        return readSimilarCandidates(tx, key, candidateLimit)
+        return readSimilarCandidates(tx, snapshot.key, candidateLimit)
       })
       const matches = rankSimilarIncidents(candidates, embedding)
 
       await auth.asUser(request, async (tx, userId, sessionId) => {
         const scope = await openWorkspace(tx, userId, workspaceId)
-        const incident = await lockIncident(tx, scope, key.incidentId)
+        const incident = await lockIncident(tx, scope, snapshot.key.incidentId)
         // Authorization is decided by the fresh membership read while the source and session are locked.
         await auth.lockActiveSession(tx, userId, sessionId)
         staffOnly(await openWorkspace(tx, userId, workspaceId))
         assertCurrentVersion(incident, version)
-        if (fingerprintIncidentText(incident) !== prepared.sourceTextFingerprint) {
-          throw new HttpError(409, 'The incident text changed. Reload it before searching again.')
-        }
-
-        const existing = cached ?? await readCurrentEmbedding(tx, key, prepared.sourceTextFingerprint)
-        if (!existing) await saveIncidentEmbedding(tx, key, prepared.sourceTextFingerprint, embedding)
+        await storeMockIncidentEmbedding(tx, incident, snapshot, embedding)
       })
       response.json({ matches })
     } catch (error) {

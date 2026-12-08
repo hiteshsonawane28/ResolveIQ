@@ -4,9 +4,8 @@ import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createApp } from '../src/app.ts'
 import { generateIncidentEmbedding, prepareIncidentEmbeddingText } from '../src/ai/embedding-provider.ts'
-import { saveIncidentEmbedding } from '../src/ai/incident-embedding.ts'
+import { readCurrentEmbedding, saveIncidentEmbedding } from '../src/ai/incident-embedding.ts'
 import { mockEmbeddingProvider } from '../src/ai/mock-embedding-provider.ts'
-import { readCurrentEmbedding } from '../src/ai/similar-incident-service.ts'
 import { setContext } from '../src/db/context.ts'
 import { withWorkspace } from '../src/db/workspace.ts'
 import { connectIsolatedFixtureDatabases } from './isolated-db.mjs'
@@ -141,7 +140,8 @@ try {
   assert.deepEqual(providerInputs, [prepared.text])
   const cached = await scoped(admin, home, tx => tx.incidentEmbedding.findFirstOrThrow({ where: { incidentId: source.id } }))
   assert.equal(cached.sourceTextFingerprint, prepared.sourceTextFingerprint)
-  assert.deepEqual(await scoped(admin, home, tx => readCurrentEmbedding(tx, cached, prepared.sourceTextFingerprint)), queryVector)
+  const cacheEntry = await scoped(admin, home, tx => readCurrentEmbedding(tx, cached, prepared.sourceTextFingerprint))
+  assert.deepEqual(cacheEntry?.embedding, queryVector)
   console.log('PASS: Agent and Admin can search, empty result is valid, and the source cache uses title and description only.')
 
   const orthogonalIndex = queryVector.findIndex(value => value === 0)
@@ -325,6 +325,8 @@ try {
   }
   const homeSlow = await incident(home, reporter, 'Process limit home fixture')
   const outsideSlow = await incident(outside, foreign, 'Process limit foreign fixture')
+  const firstSlow = await incident(home, reporter, 'Process limit first agent fixture')
+  const secondSlow = await incident(home, reporter, 'Process limit second agent fixture')
   const [first, second, overflow] = additionalStaff
   let enteredAll
   let releaseAll
@@ -335,7 +337,7 @@ try {
     if (++enteredCount === 4) enteredAll()
     await allResume
   }
-  const holders = [[homeSlow, admin], [outsideSlow, foreign], [homeSlow, first], [homeSlow, second]]
+  const holders = [[homeSlow, admin], [outsideSlow, foreign], [firstSlow, first], [secondSlow, second]]
     .map(([record, user]) => request(similar(record), user))
   try {
     await Promise.race([allEntered, ...holders.map(pending => pending.then(() => { throw new Error('Search exited before reaching the process limit') }))])

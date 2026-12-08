@@ -2,11 +2,14 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import { generateIncidentEmbedding, prepareIncidentEmbeddingText } from '../src/ai/embedding-provider.ts'
-import { saveIncidentEmbedding, validateIncidentEmbedding } from '../src/ai/incident-embedding.ts'
+import { readCurrentEmbedding, saveIncidentEmbedding, validateIncidentEmbedding } from '../src/ai/incident-embedding.ts'
 import { mockEmbeddingProvider } from '../src/ai/mock-embedding-provider.ts'
-import { refreshMockIncidentEmbedding } from '../src/ai/mock-incident-embedding.ts'
+import { generateMockIncidentEmbedding, prepareMockIncidentEmbedding, storeMockIncidentEmbedding } from '../src/ai/mock-incident-embedding.ts'
+import { lockIncident } from '../src/ai/triage-service.ts'
 import { setContext } from '../src/db/context.ts'
 import { withWorkspace } from '../src/db/workspace.ts'
+import { createIncident, findIncident, staffOnly, updateIncident } from '../src/incidents/service.ts'
+import { openWorkspace } from '../src/workspace-access.ts'
 import { connectIsolatedFixtureDatabases } from './isolated-db.mjs'
 
 const firstVector = Array.from({ length: 768 }, (_, index) => index === 0 ? 1 : 0)
@@ -24,7 +27,7 @@ for (const invalid of [
 }
 console.log('PASS: application rejects malformed, non-finite, out-of-range, and zero-norm vectors.')
 
-const { db, owner } = await connectIsolatedFixtureDatabases()
+const { db, owner } = await connectIsolatedFixtureDatabases(3)
 const workspaces = []
 const users = []
 
@@ -58,9 +61,10 @@ function scoped(organizationId, userId, work) {
 }
 
 async function incidentKey(organizationId, reporterId) {
-  const incident = await scoped(organizationId, reporterId, tx => tx.incident.create({
-    data: { organizationId, reporterId, number: 1, title: 'Synthetic incident', description: 'Database fixture' },
-  }))
+  const incident = await scoped(organizationId, reporterId, async tx =>
+    createIncident(tx, await openWorkspace(tx, reporterId, organizationId), {
+      title: 'Synthetic incident', description: 'Database fixture',
+    }))
   return { organizationId, incidentId: incident.id, embeddingModel: 'fixture-model', inputFormatVersion: 1 }
 }
 
@@ -85,6 +89,7 @@ try {
   const b = await workspace([[agent, 'AGENT']])
   const keyA = await incidentKey(a, reporter)
   const keyB = await incidentKey(b, agent)
+  assert.equal(await scoped(a, admin, tx => tx.incidentEmbedding.count({ where: { incidentId: keyA.incidentId } })), 0)
   const save = (key, user) => scoped(key.organizationId, user, tx =>
     saveIncidentEmbedding(tx, key, fingerprint, firstVector))
   const initial = await save(keyA, admin)
@@ -138,8 +143,23 @@ try {
   const originalText = { title: 'Synthetic incident', description: 'Database fixture' }
   const prepared = prepareIncidentEmbeddingText(originalText)
   const approval = { workspaceId: a, incidentId: keyA.incidentId, approvedFingerprint: prepared.sourceTextFingerprint }
-  const refresh = (actorId, request = approval) => scoped(request.workspaceId, actorId, tx =>
-    refreshMockIncidentEmbedding(tx, actorId, request))
+  const snapshotFor = (actorId, request = approval) => scoped(request.workspaceId, actorId, async tx => {
+    const scope = await openWorkspace(tx, actorId, request.workspaceId)
+    staffOnly(scope)
+    const incident = await findIncident(tx, scope, request.incidentId)
+    return prepareMockIncidentEmbedding(incident, request.approvedFingerprint)
+  })
+  const persist = (actorId, snapshot, vector) => scoped(snapshot.key.organizationId, actorId, async tx => {
+    const scope = await openWorkspace(tx, actorId, snapshot.key.organizationId)
+    const incident = await lockIncident(tx, scope, snapshot.key.incidentId)
+    return storeMockIncidentEmbedding(tx, incident, snapshot, vector)
+  })
+  const refresh = async (actorId, request = approval, embed) => {
+    const snapshot = await snapshotFor(actorId, request)
+    const cached = await scoped(request.workspaceId, actorId, tx => readCurrentEmbedding(tx, snapshot.key, snapshot.fingerprint))
+    const vector = cached?.embedding ?? await generateMockIncidentEmbedding(snapshot, embed)
+    return persist(actorId, snapshot, vector)
+  }
   await scoped(a, admin, async tx => {
     await tx.incidentComment.create({
       data: { organizationId: a, incidentId: keyA.incidentId, authorId: admin, body: 'PRIVATE-NOTE-MARKER', visibility: 'INTERNAL' },
@@ -151,16 +171,22 @@ try {
     await tx.incident.update({ where: { id: keyA.incidentId }, data: { resolution: 'CONFIDENTIAL-RESOLUTION-MARKER' } })
   })
   const firstMock = await refresh(admin)
-  assert.deepEqual(firstMock, { id: firstMock.id, embeddingModel: mockEmbeddingProvider.model,
-    inputFormatVersion: prepared.inputFormatVersion, sourceTextFingerprint: prepared.sourceTextFingerprint, refreshed: true })
+  assert.deepEqual(firstMock, { id: firstMock.id, refreshed: true })
   const storedMock = () => scoped(a, admin, tx => tx.incidentEmbedding.findUniqueOrThrow({ where: { id: firstMock.id } }))
+  assert.equal((await storedMock()).sourceTextFingerprint, prepared.sourceTextFingerprint)
   assert.deepEqual(validateIncidentEmbedding((await storedMock()).embedding),
     await generateIncidentEmbedding(mockEmbeddingProvider, prepared.text))
-  assert.deepEqual(await refresh(admin), { ...firstMock, refreshed: false })
+  let unnecessaryGenerations = 0
+  const unexpectedEmbed = async () => { unnecessaryGenerations++; return firstVector }
+  await scoped(a, admin, async tx => updateIncident(tx, await openWorkspace(tx, admin, a), keyA.incidentId, {
+    version: 1, priority: 'P2', status: 'ACKNOWLEDGED',
+  }))
+  assert.deepEqual(await refresh(admin, approval, unexpectedEmbed), { ...firstMock, refreshed: false })
+  assert.equal(unnecessaryGenerations, 0)
   await assert.rejects(refresh(reporter), { status: 403 })
   await assert.rejects(refresh(agent), { status: 404 })
   await assert.rejects(refresh(admin, { ...approval, incidentId: keyB.incidentId }), { status: 404 })
-  console.log('PASS: mock storage excludes internal notes, private events, and resolution, omits raw vectors from results, and enforces staff and incident scope.')
+  console.log('PASS: new incidents start uncached, mock input excludes private activity and resolution, staff scope is enforced, and non-text updates reuse the cache.')
 
   const revised = { ...originalText, title: 'Synthetic login failure' }
   await scoped(a, admin, tx => tx.incident.update({
@@ -170,13 +196,49 @@ try {
   assert.equal((await storedMock()).sourceTextFingerprint, prepared.sourceTextFingerprint)
   const revisedText = prepareIncidentEmbeddingText(revised)
   const refreshed = await refresh(admin, { ...approval, approvedFingerprint: revisedText.sourceTextFingerprint })
-  assert.deepEqual(refreshed, { ...firstMock, sourceTextFingerprint: revisedText.sourceTextFingerprint })
+  assert.deepEqual(refreshed, firstMock)
+  assert.equal((await storedMock()).sourceTextFingerprint, revisedText.sourceTextFingerprint)
   assert.deepEqual(validateIncidentEmbedding((await storedMock()).embedding),
     await generateIncidentEmbedding(mockEmbeddingProvider, revisedText.text))
   assert.equal(await scoped(a, admin, tx => tx.incidentEmbedding.count({ where: {
     incidentId: keyA.incidentId, embeddingModel: mockEmbeddingProvider.model, inputFormatVersion: prepared.inputFormatVersion,
   } })), 1)
   console.log('PASS: stale text approval is rejected, and fresh approval updates the existing model and format row.')
+
+  const coldKey = await incidentKey(a, reporter)
+  const coldApproval = { ...approval, incidentId: coldKey.incidentId }
+  const cold = await snapshotFor(admin, coldApproval)
+  let calls = 0
+  let release
+  const paused = new Promise(resolve => { release = resolve })
+  const embed = async text => { calls++; await paused; return mockEmbeddingProvider.embed(text) }
+  const first = generateMockIncidentEmbedding(cold, embed)
+  const second = generateMockIncidentEmbedding(await snapshotFor(admin, coldApproval), embed)
+  release()
+  const outcomes = await Promise.all([first, second].map(async pending => persist(admin, cold, await pending)))
+  assert.equal(calls, 1)
+  assert.equal(outcomes[0].id, outcomes[1].id)
+  assert.equal(outcomes.filter(item => item.refreshed).length, 1)
+  console.log('PASS: overlapping refreshes share one mock generation and save only one cache row.')
+
+  const delayedKey = await incidentKey(a, reporter)
+  const delayedApproval = { ...approval, incidentId: delayedKey.incidentId }
+  const delayed = await snapshotFor(admin, delayedApproval)
+  await assert.rejects(generateMockIncidentEmbedding(delayed, async () => []), { code: 'INVALID_RESPONSE' })
+  const now = { ...originalText, description: 'Edited while the mock was running.' }
+  const pending = generateMockIncidentEmbedding(delayed, async text => {
+    await scoped(a, admin, async tx => updateIncident(tx, await openWorkspace(tx, admin, a), delayedKey.incidentId, {
+      version: 1, description: now.description,
+    }))
+    return mockEmbeddingProvider.embed(text)
+  })
+  await assert.rejects(persist(admin, delayed, await pending), { status: 409 })
+  assert.equal(await scoped(a, admin, tx => tx.incidentEmbedding.count({ where: { incidentId: delayedKey.incidentId } })), 0)
+  const replacement = await refresh(admin, {
+    ...delayedApproval, approvedFingerprint: prepareIncidentEmbeddingText(now).sourceTextFingerprint,
+  })
+  assert.equal(replacement.refreshed, true)
+  console.log('PASS: invalid output releases the shared refresh, and a concurrent description edit blocks a stale write until reapproved.')
 } finally {
   try {
     for (const id of workspaces) {

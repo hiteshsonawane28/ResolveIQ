@@ -29,6 +29,23 @@ export function validateIncidentEmbedding(input: unknown): number[] {
   return embedding
 }
 
+export async function readCurrentEmbedding(tx: Prisma.TransactionClient, key: EmbeddingKey, fingerprint: string) {
+  // Widen REAL values losslessly to avoid Prisma rounding them on decode.
+  const [stored] = await tx.$queryRaw<{ id: string; embedding: unknown }[]>`
+    SELECT id, embedding::double precision[] AS embedding
+    FROM public.incident_embeddings
+    WHERE organization_id = ${key.organizationId}::uuid AND incident_id = ${key.incidentId}::uuid
+      AND embedding_model = ${key.embeddingModel} AND input_format_version = ${key.inputFormatVersion}
+      AND source_text_fingerprint = ${fingerprint}
+  `
+  if (!stored) return undefined
+  try {
+    return { id: stored.id, embedding: validateIncidentEmbedding(stored.embedding) }
+  } catch {
+    return undefined
+  }
+}
+
 // Use the caller's transaction after its workspace and actor have been verified.
 export function saveIncidentEmbedding(
   tx: Prisma.TransactionClient,

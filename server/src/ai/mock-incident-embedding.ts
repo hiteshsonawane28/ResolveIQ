@@ -1,46 +1,54 @@
-import type { Prisma } from '@prisma/client'
-import { HttpError, uuid } from '../http.ts'
-import { staffOnly } from '../incidents/service.ts'
-import { openWorkspace } from '../workspace-access.ts'
-import { generateIncidentEmbedding, prepareIncidentEmbeddingText } from './embedding-provider.ts'
-import { saveIncidentEmbedding } from './incident-embedding.ts'
+import type { Incident, Prisma } from '@prisma/client'
+import { HttpError } from '../http.ts'
+import { fingerprintIncidentText, generateIncidentEmbedding, prepareIncidentEmbeddingText } from './embedding-provider.ts'
+import type { IncidentEmbeddingProvider } from './embedding-provider.ts'
+import { readCurrentEmbedding, saveIncidentEmbedding } from './incident-embedding.ts'
 import { mockEmbeddingProvider } from './mock-embedding-provider.ts'
 
-type ApprovedIncident = {
-  workspaceId: string
-  incidentId: string
-  approvedFingerprint: string
-}
+type SourceIncident = Pick<Incident, 'id' | 'organizationId' | 'title' | 'description'>
 
-// The caller supplies its authenticated actor and transaction, and a fingerprint from trusted review.
-// Only the local mock runs under this lock.
-export async function refreshMockIncidentEmbedding(
-  tx: Prisma.TransactionClient,
-  actorId: string,
-  { workspaceId, incidentId, approvedFingerprint }: ApprovedIncident,
-) {
-  const workspace = await openWorkspace(tx, actorId, workspaceId)
-  staffOnly(workspace)
-  if (!uuid.test(incidentId)) throw new HttpError(404, 'Incident not found.')
-  const [incident] = await tx.$queryRaw<{ title: string; description: string }[]>`
-    SELECT title, description FROM public.incidents
-    WHERE organization_id = ${workspace.organizationId}::uuid AND id = ${incidentId}::uuid
-    FOR NO KEY UPDATE
-  `
-  if (!incident) throw new HttpError(404, 'Incident not found.')
-  const { text, sourceTextFingerprint, inputFormatVersion } = prepareIncidentEmbeddingText(incident)
-  if (sourceTextFingerprint !== approvedFingerprint) {
+export function prepareMockIncidentEmbedding(incident: SourceIncident, approvedFingerprint?: string) {
+  const prepared = prepareIncidentEmbeddingText(incident)
+  if (approvedFingerprint !== undefined && prepared.sourceTextFingerprint !== approvedFingerprint) {
     throw new HttpError(409, 'The current incident text must be approved before embedding.')
   }
+  const key = {
+    organizationId: incident.organizationId, incidentId: incident.id,
+    embeddingModel: mockEmbeddingProvider.model, inputFormatVersion: prepared.inputFormatVersion,
+  }
+  return { key, text: prepared.text, fingerprint: prepared.sourceTextFingerprint }
+}
 
-  const key = { organizationId: workspace.organizationId, incidentId, embeddingModel: mockEmbeddingProvider.model, inputFormatVersion }
-  const existing = await tx.incidentEmbedding.findUnique({
-    where: { organizationId_incidentId_embeddingModel_inputFormatVersion: key },
-    select: { id: true, sourceTextFingerprint: true },
-  })
-  const refreshed = existing?.sourceTextFingerprint !== sourceTextFingerprint
-  const { id } = refreshed
-    ? await saveIncidentEmbedding(tx, key, sourceTextFingerprint, await generateIncidentEmbedding(mockEmbeddingProvider, text))
-    : existing
-  return { id, embeddingModel: key.embeddingModel, inputFormatVersion, sourceTextFingerprint, refreshed }
+type MockEmbeddingSnapshot = ReturnType<typeof prepareMockIncidentEmbedding>
+
+const generating = new Map<string, Promise<number[]>>()
+
+// Call only after authorizing the source, and outside a database transaction.
+export function generateMockIncidentEmbedding(snapshot: MockEmbeddingSnapshot, embed = mockEmbeddingProvider.embed) {
+  const { organizationId, incidentId, embeddingModel, inputFormatVersion } = snapshot.key
+  const key = JSON.stringify([organizationId, incidentId, embeddingModel, inputFormatVersion, snapshot.fingerprint])
+  const existing = generating.get(key)
+  if (existing) return existing
+
+  const provider: IncidentEmbeddingProvider = { ...mockEmbeddingProvider, embed }
+  const pending = generateIncidentEmbedding(provider, snapshot.text).finally(() => { generating.delete(key) })
+  generating.set(key, pending)
+  return pending
+}
+
+// The caller must lock the source and revalidate authorization in this transaction.
+export async function storeMockIncidentEmbedding(
+  tx: Prisma.TransactionClient, lockedIncident: SourceIncident, snapshot: MockEmbeddingSnapshot, embedding: number[],
+) {
+  const { key, fingerprint } = snapshot
+  if (lockedIncident.organizationId !== key.organizationId || lockedIncident.id !== key.incidentId) {
+    throw new HttpError(404, 'Incident not found.')
+  }
+  if (fingerprintIncidentText(lockedIncident) !== fingerprint) {
+    throw new HttpError(409, 'The incident text changed. Reload it before searching again.')
+  }
+  const existing = await readCurrentEmbedding(tx, key, fingerprint)
+  if (existing) return { id: existing.id, refreshed: false }
+  const saved = await saveIncidentEmbedding(tx, key, fingerprint, embedding)
+  return { id: saved.id, refreshed: true }
 }

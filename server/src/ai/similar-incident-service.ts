@@ -2,29 +2,11 @@ import type { Incident, Prisma } from '@prisma/client'
 import { formatIncidentNumber } from '../incidents/service.ts'
 import { fingerprintIncidentText } from './embedding-provider.ts'
 import { createEmbeddingScorer } from './embedding-similarity.ts'
-import { validateIncidentEmbedding } from './incident-embedding.ts'
 import type { EmbeddingKey } from './incident-embedding.ts'
 
 type Candidate = Pick<Incident, 'id' | 'number' | 'title' | 'description' | 'status' | 'category' | 'priority'> & {
   embedding: unknown
   sourceTextFingerprint: string
-}
-
-export async function readCurrentEmbedding(tx: Prisma.TransactionClient, key: EmbeddingKey, fingerprint: string) {
-  // Widen REAL values losslessly to avoid Prisma rounding them on decode.
-  const [stored] = await tx.$queryRaw<{ embedding: unknown }[]>`
-    SELECT embedding::double precision[] AS embedding
-    FROM public.incident_embeddings
-    WHERE organization_id = ${key.organizationId}::uuid AND incident_id = ${key.incidentId}::uuid
-      AND embedding_model = ${key.embeddingModel} AND input_format_version = ${key.inputFormatVersion}
-      AND source_text_fingerprint = ${fingerprint}
-  `
-  if (!stored) return undefined
-  try {
-    return validateIncidentEmbedding(stored.embedding)
-  } catch {
-    return undefined
-  }
 }
 
 export function readSimilarCandidates(tx: Prisma.TransactionClient, source: EmbeddingKey, candidateLimit: number) {
