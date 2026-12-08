@@ -7,6 +7,7 @@ import type { RequestTicket, SessionIdentity } from './lib/requestScope'
 import { useRequestScope } from './lib/useRequestScope'
 import type { ViewLocation } from './lib/useRequestScope'
 import { IncidentDesk } from './incidents/IncidentDesk'
+import { EmbeddingBackfill } from './incidents/EmbeddingBackfill'
 import { incidentLocation } from './incidents/model'
 import './app.css'
 
@@ -219,6 +220,8 @@ export default function App() {
           </section>}
         </div>
       )}
+      {account && active && <EmbeddingBackfill workspaceId={active.id} role={active.role}
+        route={route} session={account.identity} onSessionExpired={expireSession} />}
       {account && active && <IncidentDesk key={account.identity.generation + ':' + active.id} workspace={active}
         route={route} session={account.identity} onSessionExpired={expireSession} />}
     </main>

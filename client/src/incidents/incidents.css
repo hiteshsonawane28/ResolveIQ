@@ -30,3 +30,17 @@
 .similar-incident-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; color: #445775; font-size: 14px; }
 .incident-badge { padding: 2px 8px; background: #f2f5f9; border: 1px solid #d7e0ed; border-radius: 7px; }
 .similar-incident-score { font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.embedding-backfill { margin-top: 18px; }
+.embedding-backfill summary { cursor: pointer; font-size: 18px; font-weight: 650; }
+.backfill-body .backfill-status { font-weight: 600; }
+.backfill-progress { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); gap: 8px; }
+.backfill-progress > div { background: #f2f5f9; border: 1px solid #d7e0ed; border-radius: 7px; padding: 8px 12px; }
+.backfill-progress dt { color: #445775; }
+.backfill-progress dd { font-variant-numeric: tabular-nums; font-weight: 650; }
+.backfill-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.backfill-confirm, .backfill-review { margin-top: 16px; }
+.backfill-confirm p { margin-top: 0; }
+.backfill-review legend { padding: 0; font-weight: 650; }
+.backfill-review .backfill-selection { display: flex; align-items: center; width: fit-content; min-height: 32px; margin: 0 0 6px; }
+.backfill-selection input { width: 18px; height: 18px; min-height: 0; margin: 0; }

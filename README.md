@@ -253,3 +253,44 @@ Run the synthetic regression suite against the guarded isolated database:
 ```powershell
 npm.cmd run db:test:similar -w server
 ```
+
+## Embedding backfill
+
+Sign in as a workspace Admin, select the workspace, and expand **Embedding
+backfill** below the workspace settings. Use reviewed synthetic or development
+incidents. Backfill uses the deterministic local mock and is independent of the
+AI triage provider setting.
+
+1. Choose **Start or resume backfill** to open the workspace's current job or
+   start a new one. **Refresh status** shows the latest progress without
+   advancing the job.
+2. Choose **Prepare review batch**. Read the displayed titles and descriptions,
+   then select only the incidents whose text you approve. Choose **Approve
+   selected text** or **Skip selected**. If the text changes, refresh the job,
+   prepare the batch again, and review the current text. Review tokens stay in
+   the open panel and are bound to the reviewed revision and your session.
+3. Choose **Process approved batch** to refresh the cache. Wait for any retry
+   delay to pass, refresh status, then choose **Retry due items**. Terminal
+   failures remain in the job summary. A new sweep can review those incidents
+   again.
+4. Repeat the review and processing steps as needed. Use **Continue remaining
+   incidents** if the job reaches its scan limit. If a stopped batch left a
+   finished scan open with no work remaining, use **Finish backfill**.
+
+Closing the panel or restarting the server leaves completed progress in place.
+Reopen it and choose **Start or resume backfill**. If a batch still holds a lease,
+wait for it to finish or expire, then refresh. To stop a job, choose **Cancel
+backfill** and confirm. Embeddings already saved remain available for search.
+
+The server inspects at most 20 incidents per planning request, reviews or
+processes up to 10 at a time, and scans up to 250 incidents per job. Backfill
+mutation requests are limited to six per minute per account and workspace in a
+server process. Wait before retrying if the panel reports a request limit.
+
+Run the mocked frontend suite from the repository root:
+
+```powershell
+npm.cmd run test:backfill -w client
+```
+
+The suite does not start a backend or connect to PostgreSQL.
