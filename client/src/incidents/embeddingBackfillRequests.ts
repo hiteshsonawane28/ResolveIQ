@@ -24,14 +24,15 @@ export type BackfillReviewItem = { incidentId: string; number: string } & (
 )
 
 export type BackfillCommand =
+  | { action: 'discover' }
   | { action: 'start'; continueFromJobId?: string }
   | { action: 'refresh' | 'prepare' | 'advance' | 'retry' | 'cancel'; jobId: string }
   | { action: 'approve'; jobId: string; items: Approval[] }
   | { action: 'skip'; jobId: string; incidentIds: string[] }
 
-export type BackfillState = { job?: BackfillJob; review: BackfillReviewItem[]; pending: boolean; error: string }
+export type BackfillState = { job?: BackfillJob; review: BackfillReviewItem[]; pending: boolean; error: string; discovered: boolean }
 
-export const initialBackfillState: BackfillState = { review: [], pending: false, error: '' }
+export const initialBackfillState: BackfillState = { review: [], pending: false, error: '', discovered: false }
 
 function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 250
@@ -79,7 +80,8 @@ function backfillError(status: number | undefined, action: BackfillCommand['acti
     case 404: return 'This backfill or review item is no longer available. Start or resume the workspace backfill.'
     case 409: return action === 'approve'
       ? 'The review or job is no longer current. Refresh its status, then prepare and review the current text again.'
-      : 'The backfill changed or is busy. Refresh its status before trying again.'
+      : action === 'start' ? 'The workspace backfill changed. Check for a saved backfill before trying again.'
+        : 'The backfill changed or is busy. Refresh its status before trying again.'
     case 429: return 'Backfill is busy or has reached its request limit. Wait before trying again.'
     default: return 'Could not complete the backfill request. Refresh its status before trying again.'
   }
@@ -93,7 +95,15 @@ export function runEmbeddingBackfill(
     if (!uuid.test(workspaceId)) throw new Error('Invalid workspace.')
     const base = `/workspaces/${workspaceId}/embedding-backfills`
     let job: BackfillJob
-    if (command.action === 'start') {
+    if (command.action === 'discover') {
+      const recovered = await api<{ job: unknown }>(base + '/recovery', 'GET', undefined, request.signal)
+      if (recovered?.job === null) {
+        request.commit(() => update({ job: undefined, discovered: true }))
+        return
+      }
+      job = readJob(recovered)
+      if (job.state !== 'OPEN' && !(job.state === 'COMPLETED' && job.canContinue)) throw new Error('Invalid backfill recovery.')
+    } else if (command.action === 'start') {
       const body = command.continueFromJobId ? { continueFromJobId: command.continueFromJobId } : {}
       job = readJob(await api(base, 'POST', body, request.signal))
     } else {
@@ -104,20 +114,21 @@ export function runEmbeddingBackfill(
         ? await api(path, 'GET', undefined, request.signal)
         : await api(path + '/actions', 'POST', body, request.signal), jobId)
     }
-    request.commit(() => update({ job }))
+    request.commit(() => update({ job, discovered: true }))
     if (request.isCurrent() && job.state === 'OPEN' && (job.counts.REVIEW || job.counts.NEEDS_REVIEW)) {
       const review = readReview(await api(`${base}/${job.id}/review`, 'GET', undefined, request.signal))
       request.commit(() => update({ review }))
     }
   }, {
-    start: () => update({ pending: true, error: '', review: [] }),
+    start: () => update({ pending: true, error: '', review: [], ...(command.action === 'discover' && { job: undefined, discovered: false }) }),
     error(error) {
       const status = error instanceof ApiError ? error.status : undefined
       if (status === 401) {
-        update({ job: undefined, review: [], pending: false })
+        update({ job: undefined, review: [], pending: false, discovered: false })
         onSessionExpired(new ApiError(401, 'Sign in to continue.'))
       } else if (!(error instanceof Error && error.name === 'AbortError')) {
-        update({ ...((status === 403 || status === 404) && { job: undefined }), error: backfillError(status, command.action) })
+        const recoverAgain = status === 403 || status === 404 || (status === 409 && command.action === 'start')
+        update({ ...(recoverAgain && { job: undefined, discovered: false }), error: backfillError(status, command.action) })
       }
     },
     finish: () => update({ pending: false }),

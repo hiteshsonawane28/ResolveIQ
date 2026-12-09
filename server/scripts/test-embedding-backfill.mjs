@@ -58,9 +58,9 @@ async function listen(mutationLimit = 150) {
       if (actor) headers.Cookie = actor.cookie
       const response = await fetch(base + path, { method, headers,
         body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(8000) })
-      assert.equal(response.status, status, `${method} ${path}`)
+      assert.ok([status].flat().includes(response.status), `${method} ${path}: expected ${status}, received ${response.status}`)
       const data = response.headers.get('content-type')?.includes('application/json') ? await response.json() : undefined
-      return { data, cookie: response.headers.get('set-cookie')?.split(';')[0] }
+      return { data, status: response.status, cookie: response.headers.get('set-cookie')?.split(';')[0] }
     },
   }
 }
@@ -89,6 +89,7 @@ try {
   }
   const ws = id => `/workspaces/${id}`
   const backfills = id => `${ws(id)}/embedding-backfills`
+  const recover = (actor, id, status = 200, transport = app) => transport.call(status, backfills(id) + '/recovery', actor)
   async function start(actor, workspaceId, body = {}, transport = app) {
     const { data } = await transport.call(200, backfills(workspaceId), actor, body)
     return `${backfills(workspaceId)}/${data.job.id}`
@@ -277,6 +278,8 @@ try {
     assert.equal((await act(cancelled, admin, 'cancel', undefined, 200, otherApp)).job.state, 'CANCELLED')
   }, 200)
   assert.equal(cancelledResult.job.state, 'CANCELLED')
+  assert.deepEqual((await recover(admin, home)).data, { job: null })
+  await call(409, backfills(home), admin, { continueFromJobId: cancelledResult.job.id })
   assert.equal(await scoped(admin, home, tx => tx.incidentEmbedding.count({ where: { incidentId: third.id } })), 0)
 
   const revoked = await start(admin, home)
@@ -307,7 +310,7 @@ try {
       INSERT INTO public.incident_embeddings (id, organization_id, incident_id, embedding, embedding_model, input_format_version, source_text_fingerprint)
       SELECT gen_random_uuid(), organization_id, id, array_fill(1::real, ARRAY[768]), ${mockEmbeddingProvider.model},
         ${incidentEmbeddingInputFormatVersion}, ${fingerprintIncidentText(fixtureText)}
-      FROM public.incidents WHERE organization_id = ${bounded}::uuid
+      FROM public.incidents WHERE organization_id = ${bounded}::uuid AND number <= 250
     `
   })
   const boundedJob = await start(admin, bounded)
@@ -316,8 +319,44 @@ try {
   assert.equal(status.scanned, 250)
   assert.equal(status.state, 'COMPLETED')
   assert.equal(status.canContinue, true)
-  const resumed = await start(admin, bounded, { continueFromJobId: status.id })
+  const checkpoint = status.id
+  await withWorkspace(owner, bounded, tx => tx.membership.createMany({ data: [
+    { organizationId: bounded, userId: agent.id, role: 'AGENT' },
+    { organizationId: bounded, userId: reporter.id, role: 'REPORTER' },
+  ] }))
+  await recover(agent, bounded, 403)
+  await recover(reporter, bounded, 403)
+  await recover(foreign, bounded, 404)
+  await recover(null, bounded, 401)
+  const recovered = (await recover(admin, bounded, 200, otherApp)).data.job
+  assert.equal(recovered.id, checkpoint)
+  assert.equal(recovered.canContinue, true)
+  assert.doesNotMatch(JSON.stringify(recovered), /fingerprint|reviewToken|leaseToken|Synthetic cache hit/)
+  await call(409, backfills(bounded), admin, {})
+  const competing = await Promise.all([
+    call([200, 409], backfills(bounded), admin, { continueFromJobId: checkpoint }),
+    otherApp.call([200, 409], backfills(bounded), admin, { continueFromJobId: checkpoint }),
+  ])
+  assert.deepEqual(competing.map(result => result.status).sort(), [200, 409])
+  const resumedId = competing.find(result => result.status === 200).data.job.id
+  const resumed = `${backfills(bounded)}/${resumedId}`
+  assert.notEqual(resumedId, checkpoint)
+  const active = (await recover(admin, bounded)).data.job
+  assert.equal(active.id, resumedId)
+  assert.equal(active.canContinue, false)
+  await call(409, backfills(bounded), admin, { continueFromJobId: checkpoint })
+  const storedContinuation = await scoped(admin, bounded, tx => tx.embeddingBackfillJob.findUniqueOrThrow({ where: { id: resumedId } }))
+  assert.deepEqual([storedContinuation.cursor, storedContinuation.watermark], [250, 251])
+  assert.equal(await scoped(admin, bounded, tx => tx.embeddingBackfillJob.count({ where: { state: 'OPEN' } })), 1)
   assert.equal((await act(resumed, admin, 'prepare')).job.scanned, 1)
+  const finalReview = (await call(200, resumed + '/review', admin)).data.items
+  assert.deepEqual(finalReview.map(row => row.number), ['INC-0251'])
+  await approve(resumed, admin, finalReview)
+  assert.equal((await act(resumed, admin, 'advance')).job.state, 'COMPLETED')
+  assert.deepEqual((await recover(admin, bounded)).data, { job: null })
+  await call(409, backfills(bounded), admin, { continueFromJobId: checkpoint })
+  await call(409, backfills(bounded), admin, { continueFromJobId: resumedId })
+  console.log('PASS: Admin recovery finds the saved checkpoint, serializes concurrent starts, and processes incident 251 without restarting the sweep.')
 
   const uncachedWorkspace = await workspace(admin)
   await scoped(admin, uncachedWorkspace, tx => tx.incident.createMany({ data: Array.from({ length: 22 }, (_, index) => ({

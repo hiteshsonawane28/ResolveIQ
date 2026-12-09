@@ -61,6 +61,49 @@ test('only workspace Admins see the panel and it starts closed', () => {
   }
 })
 
+test('reopening or reloading with no in-memory job discovers the saved continuation', async t => {
+  const calls = mockNetwork(t)
+  const completed = { ...job, state: 'COMPLETED', scanned: 250, scanComplete: true, canContinue: true }
+  for (let visit = 0; visit < 3; visit++) {
+    const scope = createRequestScope()
+    const panel = harness(scope)
+    assert.doesNotMatch(render(panel.state), /Start new sweep/)
+    const recovering = panel.send({ action: 'discover' })
+    assert.equal(calls.at(-1).url, base + '/recovery')
+    assert.equal(calls.at(-1).options.method, 'GET')
+    calls.at(-1).reply({ job: completed })
+    await recovering
+    assert.match(render(panel.state), /Continue remaining incidents/)
+    assert.doesNotMatch(render(panel.state), /Start new sweep/)
+    if (visit === 2) {
+      const continuing = panel.send({ action: 'start', continueFromJobId: panel.state.job.id })
+      assert.deepEqual(JSON.parse(calls.at(-1).options.body), { continueFromJobId: jobId })
+      calls.at(-1).reply({ error: 'Another Admin already continued.' }, 409)
+      await continuing
+      assert.match(render(panel.state), /Check for saved backfill/)
+      assert.doesNotMatch(render(panel.state), /Continue remaining incidents|Start new sweep/)
+    }
+    scope.deactivate()
+  }
+})
+
+test('stale recovery from another workspace cannot make its continuation available', async t => {
+  const calls = mockNetwork(t)
+  const old = createRequestScope()
+  const panel = harness(old)
+  const first = panel.send({ action: 'discover' })
+  old.deactivate()
+  const second = panel.send({ action: 'discover' }, otherWorkspace, createRequestScope())
+  assert.ok(calls[0].options.signal.aborted)
+  assert.equal(calls[1].url, `/api/workspaces/${otherWorkspace}/embedding-backfills/recovery`)
+  calls[1].reply({ job: null })
+  await second
+  calls[0].reply({ job: { ...job, state: 'COMPLETED', scanned: 250, scanComplete: true, canContinue: true } })
+  await first
+  assert.match(render(panel.state), /Start new sweep/)
+  assert.doesNotMatch(render(panel.state), /Continue remaining incidents/)
+})
+
 test('start and prepare use the scoped API, display a safe review, and approve only the selected token', async t => {
   const calls = mockNetwork(t)
   const panel = harness()

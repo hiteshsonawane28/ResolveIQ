@@ -81,6 +81,27 @@ export function hasBackfillLease(job: Job, token: string, now: Date) {
 
 const scanFinished = (job: Job) => job.cursor >= job.watermark || job.scanned >= backfillLimits.scanPerJob
 
+function hasSavedCursor(job: Job) {
+  return job.state === 'COMPLETED' && job.scanned === backfillLimits.scanPerJob &&
+    job.cursor > 0 && job.cursor < job.watermark && job.leaseToken === null && job.leaseExpiresAt === null &&
+    job.embeddingModel === mockEmbeddingProvider.model && job.inputFormatVersion === incidentEmbeddingInputFormatVersion
+}
+
+export async function findBackfillRecovery(tx: Tx, organizationId: string, now: Date) {
+  const open = await tx.embeddingBackfillJob.findFirst({ where: { organizationId, state: 'OPEN' } })
+  if (open && !isExpired(open, now)) return open
+
+  // A newer completed sweep supersedes older checkpoints, even if it has reached the watermark.
+  const completed = await tx.embeddingBackfillJob.findFirst({
+    where: { organizationId, state: 'COMPLETED' }, orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+  })
+  if (!completed || !hasSavedCursor(completed)) return null
+  const remaining = await tx.incident.findFirst({
+    where: { organizationId, number: { gt: completed.cursor, lte: completed.watermark } }, select: { id: true },
+  })
+  return remaining ? completed : null
+}
+
 export async function readBackfillStatus(tx: Tx, job: Job, now: Date) {
   const rows = await tx.embeddingBackfillItem.groupBy({ by: ['state'], where: jobItems(job), _count: { _all: true } })
   const counts = Object.fromEntries(rows.map(row => [row.state, row._count._all]))
@@ -90,7 +111,8 @@ export async function readBackfillStatus(tx: Tx, job: Job, now: Date) {
   ])
   return {
     id: job.id, state: isExpired(job, now) ? 'EXPIRED' : job.state, scanned: job.scanned,
-    scanComplete: scanFinished(job), canContinue: job.state === 'COMPLETED' && job.cursor < job.watermark,
+    scanComplete: scanFinished(job), canContinue: hasSavedCursor(job) &&
+      (await findBackfillRecovery(tx, job.organizationId, now))?.id === job.id,
     running: job.state === 'OPEN' && hasLiveLease(job, now), retryWaiting, counts,
     failures: failed.map(row => ({ code: row.failureCode, count: row._count._all })),
     createdAt: job.createdAt, updatedAt: job.updatedAt,
@@ -98,17 +120,20 @@ export async function readBackfillStatus(tx: Tx, job: Job, now: Date) {
 }
 
 export async function startBackfill(tx: Tx, organizationId: string, actorId: string, now: Date, continueFromJobId?: string) {
-  const previous = continueFromJobId ? await findBackfillJob(tx, organizationId, continueFromJobId) : undefined
-  if (previous && (previous.state !== 'COMPLETED' || previous.cursor >= previous.watermark ||
-    previous.embeddingModel !== mockEmbeddingProvider.model || previous.inputFormatVersion !== incidentEmbeddingInputFormatVersion)) {
-    throw new HttpError(409, 'This backfill has no continuation.')
-  }
+  // Serialize discovery plus insertion across server processes, including replay after a successor completes.
+  await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${'resolveiq:backfill:' + organizationId}, 0))`
+  if (continueFromJobId) await findBackfillJob(tx, organizationId, continueFromJobId)
   await tx.embeddingBackfillJob.updateMany({
     where: { organizationId, state: 'OPEN', updatedAt: { lte: new Date(now.getTime() - backfillLimits.idleMs) } },
     data: { state: 'EXPIRED', ...clearLease },
   })
-  const open = await tx.embeddingBackfillJob.findFirst({ where: { organizationId, state: 'OPEN' } })
-  if (open) return open
+  const recoverable = await findBackfillRecovery(tx, organizationId, now)
+  if (recoverable?.state === 'OPEN' && !continueFromJobId) return recoverable
+  const previous = recoverable?.state === 'COMPLETED' ? recoverable : undefined
+  if (continueFromJobId && previous?.id !== continueFromJobId) {
+    throw new HttpError(409, 'This backfill cannot be continued. Refresh the workspace backfill.')
+  }
+  if (previous && !continueFromJobId) throw new HttpError(409, 'Continue the saved backfill before starting a new sweep.')
 
   const last = previous ? undefined : await tx.incident.findFirst({
     where: { organizationId }, orderBy: { number: 'desc' }, select: { number: true },

@@ -261,9 +261,10 @@ backfill** below the workspace settings. Use reviewed synthetic or development
 incidents. Backfill uses the deterministic local mock and is independent of the
 AI triage provider setting.
 
-1. Choose **Start or resume backfill** to open the workspace's current job or
-   start a new one. **Refresh status** shows the latest progress without
-   advancing the job.
+1. Opening the panel loads the workspace's open job or offers **Continue
+   remaining incidents** for its latest completed checkpoint with work left.
+   Choose **Start new sweep** when there is no saved backfill to resume.
+   **Refresh status** shows progress without advancing the job.
 2. Choose **Prepare review batch**. Read the displayed titles and descriptions,
    then select only the incidents whose text you approve. Choose **Approve
    selected text** or **Skip selected**. If the text changes, refresh the job,
@@ -277,8 +278,11 @@ AI triage provider setting.
    incidents** if the job reaches its scan limit. If a stopped batch left a
    finished scan open with no work remaining, use **Finish backfill**.
 
-Closing the panel or restarting the server leaves completed progress in place.
-Reopen it and choose **Start or resume backfill**. If a batch still holds a lease,
+Closing the panel, reloading the browser, or restarting the server leaves
+progress in place. Reopen the panel to recover it. A continuation starts at the
+saved cursor and keeps the original incident watermark. An open job takes
+precedence. The latest completed sweep supersedes older checkpoints, and
+cancelled or expired jobs are never returned as continuations. If a batch still holds a lease,
 wait for it to finish or expire, then refresh. To stop a job, choose **Cancel
 backfill** and confirm. Embeddings already saved remain available for search.
 

@@ -14,6 +14,7 @@ import { readCurrentEmbedding } from './incident-embedding.ts'
 import { generateMockIncidentEmbedding, prepareMockIncidentEmbedding } from './mock-incident-embedding.ts'
 import {
   backfillLimits, cancelBackfill, claimBackfillBatch, createBackfillReviewTokens, decideBackfillItems, findBackfillJob, finishBackfillItem,
+  findBackfillRecovery,
   hasBackfillLease, lockBackfillJob, prepareBackfillPage, readBackfillReview, readBackfillStatus, releaseBackfillBatch, startBackfill,
 } from './embedding-backfill-service.ts'
 import type { BackfillResult } from './embedding-backfill-service.ts'
@@ -91,6 +92,17 @@ export function embeddingBackfillRoutes(auth: Auth, secret: string, options: Emb
       const started = await startBackfill(tx, organizationId, userId, now(), parsed.data.continueFromJobId)
       await recheckAdmin(tx, organizationId, userId, sessionId)
       return readBackfillStatus(tx, started, now())
+    })
+    response.json({ job })
+  })
+
+  router.get('/embedding-backfills/recovery', async (request, response) => {
+    const job = await asAdmin(request, async (tx, organizationId) => {
+      const checkedAt = now()
+      const recovered = await findBackfillRecovery(tx, organizationId, checkedAt)
+      if (!recovered) return null
+      const status = await readBackfillStatus(tx, recovered, checkedAt)
+      return status.state === 'OPEN' || status.canContinue ? status : null
     })
     response.json({ job })
   })
