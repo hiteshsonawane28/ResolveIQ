@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { SessionIdentity } from '../lib/requestScope'
 import { useRequestScope } from '../lib/useRequestScope'
 import type { ViewLocation } from '../lib/useRequestScope'
@@ -69,17 +69,24 @@ export function EmbeddingBackfillView({ state, selected, confirmCancel, onSelect
   const selectedRows = review.filter(item => selected.includes(item.incidentId))
   const approvals = selectedRows.flatMap(item => item.changed ? [] : [{ incidentId: item.incidentId, reviewToken: item.reviewToken }])
   const selectionId = useId()
+  const statusRef = useRef<HTMLParagraphElement>(null)
   const readyToFinish = job?.scanComplete && !job.counts.REVIEW && !job.counts.NEEDS_REVIEW && !job.counts.APPROVED
+
+  function start(button: HTMLButtonElement, continueFromJobId?: string) {
+    // The initiating button can be disabled or removed on the next render.
+    if (document.activeElement === button) statusRef.current?.focus()
+    onCommand({ action: 'start', continueFromJobId })
+  }
 
   return <div className="backfill-body">
     <p className="muted">Review incident titles and descriptions to add them to Similar Incident Search. Backfill uses the local mock.</p>
-    <p role="status" className="backfill-status">
+    <p ref={statusRef} tabIndex={-1} role="status" aria-label="Backfill status" className="backfill-status">
       {pending ? 'Updating backfill…' : job ? `${statusLabels[job.state]} · ${job.scanned} incidents scanned`
         : discovered ? 'No saved backfill to resume.' : 'Check for a saved backfill.'}
     </p>
     {error && <p role="alert" className="notice">{error}</p>}
     {!job ? <button type="button" className="primary" disabled={pending}
-      onClick={() => onCommand({ action: discovered ? 'start' : 'discover' })}>
+      onClick={event => discovered ? start(event.currentTarget) : onCommand({ action: 'discover' })}>
       {discovered ? 'Start new sweep' : 'Check for saved backfill'}
     </button> : <>
       <dl className="backfill-progress">
@@ -111,7 +118,7 @@ export function EmbeddingBackfillView({ state, selected, confirmCancel, onSelect
           <button type="button" onClick={() => onConfirmCancel(true)} disabled={confirmCancel}>Cancel backfill</button>
         </> : <>
           {job.canContinue ? <button type="button" className="primary"
-            onClick={() => onCommand({ action: 'start', continueFromJobId: job.id })}>Continue remaining incidents</button>
+            onClick={event => start(event.currentTarget, job.id)}>Continue remaining incidents</button>
             : <button type="button" onClick={() => onCommand({ action: 'discover' })}>Check for saved backfill</button>}
         </>}
       </fieldset>
