@@ -242,7 +242,6 @@ try {
       await resume
     })
     const pid = await Promise.race([locked, blocker.then(() => { throw new Error('Fixture source lock was not held') })])
-    const readsBefore = candidateReads.length
     const pending = request(similar(record), user)
     try {
       const deadline = Date.now() + 2500
@@ -254,7 +253,6 @@ try {
         assert.ok(Date.now() < deadline, 'Search did not wait on the real source row lock')
         await delay(20)
       }
-      assert.equal(candidateReads.length, readsBefore + 1, 'Candidate query must finish before the search waits on the source lock')
       await action()
     } finally {
       release()
@@ -262,9 +260,25 @@ try {
     }
     const result = await pending
     assert.equal(result.status, status)
-    assert.deepEqual(Object.keys(result.data), ['error'])
-    assert.equal(await scoped(admin, home, tx => tx.incidentEmbedding.count({ where: { incidentId: record.id } })), 0)
+    if (status !== 200) {
+      assert.deepEqual(Object.keys(result.data), ['error'])
+      assert.equal(await scoped(admin, home, tx => tx.incidentEmbedding.count({ where: { incidentId: record.id } })), 0)
+    }
+    return result.data
   }
+
+  const [editedMatch, updatedMatch] = boundedTop.map(entry => entry.record)
+  const newPriority = updatedMatch.priority === 'P1' ? 'P2' : 'P1'
+  const afterEdit = await whileSourceLocked(source, admin, 200, async () => {
+    const current = (await expect(200, editedMatch.path, admin)).data.incident
+    await expect(200, editedMatch.path, admin, 'PATCH', { version: current.version, title: 'Candidate changed during search' })
+    const second = (await expect(200, updatedMatch.path, admin)).data.incident
+    await expect(200, updatedMatch.path, admin, 'PATCH', { version: second.version, priority: newPriority })
+  })
+  assert.ok(!afterEdit.matches.some(match => match.id === editedMatch.id), 'Edited text invalidates the candidate embedding')
+  assert.equal(afterEdit.matches.find(match => match.id === updatedMatch.id)?.priority, newPriority)
+  assert.equal(afterEdit.matches.length, 5)
+  console.log('PASS: candidate text and priority edits committed during the source lock wait are reflected in the final ranked matches.')
 
   const downgraded = await incident(home, reporter, 'Post-lock role downgrade fixture')
   try {

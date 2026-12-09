@@ -240,13 +240,15 @@ signed-in account across all workspaces, with at most four searches running in
 the process. Limits include requests denied after the rate check. A limit
 returns a generic `429`.
 
-Candidate retrieval and scoring run before the final source lock. The final
-transaction locks the source and revalidates the session under a shared row
+The final transaction locks the source and revalidates the session under a shared row
 lock. It then reads active staff membership again and checks the source version
 and fingerprint before any cache write. The fresh membership read under those
 locks is the authorization point. A session revocation that commits before the
 session check is denied. The check does not guarantee against changes after the
-authorization transaction finishes.
+authorization transaction finishes. Its last query reads candidate summaries and
+matching embeddings together, so edits committed while the search waited for
+the locks are visible. Results reflect that query's snapshot. Cosine scoring
+runs after the transaction releases its locks.
 
 Run the synthetic regression suite against the guarded isolated database:
 

@@ -62,16 +62,8 @@ export function similarIncidentRoutes(auth: Auth, options: SimilarSearchOptions 
         return { version: incident.version, snapshot, cached }
       })
 
-      // The provider and scoring run outside transactions. Candidate retrieval never holds the source lock.
       const embedding = cached?.embedding ?? await generateMockIncidentEmbedding(snapshot, options.embed)
-      const candidates = await auth.asUser(request, async (tx, userId) => {
-        const scope = await openWorkspace(tx, userId, workspaceId)
-        staffOnly(scope)
-        return readSimilarCandidates(tx, snapshot.key, candidateLimit)
-      })
-      const matches = rankSimilarIncidents(candidates, embedding)
-
-      await auth.asUser(request, async (tx, userId, sessionId) => {
+      const candidates = await auth.asUser(request, async (tx, userId, sessionId) => {
         const scope = await openWorkspace(tx, userId, workspaceId)
         const incident = await lockIncident(tx, scope, snapshot.key.incidentId)
         // Authorization is decided by the fresh membership read while the source and session are locked.
@@ -79,8 +71,10 @@ export function similarIncidentRoutes(auth: Auth, options: SimilarSearchOptions 
         staffOnly(await openWorkspace(tx, userId, workspaceId))
         assertCurrentVersion(incident, version)
         await storeMockIncidentEmbedding(tx, incident, snapshot, embedding)
+        // Take one candidate snapshot after all lock waits and source checks.
+        return readSimilarCandidates(tx, snapshot.key, candidateLimit)
       })
-      response.json({ matches })
+      response.json({ matches: rankSimilarIncidents(candidates, embedding) })
     } catch (error) {
       if (!(error instanceof AiProviderError)) throw error
       throw new HttpError(error.code === 'INVALID_RESPONSE' ? 502 : 503, error.message)
