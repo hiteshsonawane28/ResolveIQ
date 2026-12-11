@@ -7,7 +7,8 @@
     "build": "tsc --noEmit && vite build",
     "test:incidents": "node --experimental-strip-types --test scripts/test-incident-requests.mjs",
     "test:similar": "node --experimental-strip-types --test scripts/test-similar-incidents.mjs",
-    "test:backfill": "node --experimental-strip-types --test scripts/test-embedding-backfill.mjs"
+    "test:backfill": "node --experimental-strip-types --test scripts/test-embedding-backfill.mjs",
+    "test:dashboard": "node --experimental-strip-types --test scripts/test-dashboard.mjs"
   },
   "dependencies": {
     "react": "^19.2.0",

@@ -2,6 +2,12 @@
 .incident-desk a { color: #204f9c; }
 .incident-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .incident-heading h2 { margin: 0; }
+.workspace-overview { margin-block: 16px; }
+.workspace-overview h3 { margin: 0; }
+.overview-tables { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px 32px; }
+.overview-tables table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.overview-tables caption { text-align: left; font-weight: 650; }
+.overview-tables th, .overview-tables td { text-align: left; padding: 4px 12px 4px 0; border-bottom: 1px solid #d7e0ed; }
 .incident-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0 12px; }
 .incident-desk textarea { width: 100%; resize: vertical; font: inherit; color: inherit; padding: 8px 12px; border: 1px solid #a6b6ce; border-radius: 7px; }
 .incident-create { margin: 16px 0 0; padding: 0 16px 16px; border: 1px solid #d7e0ed; border-radius: 8px; }

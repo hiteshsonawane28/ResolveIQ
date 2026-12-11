@@ -11,7 +11,8 @@ import { createServer } from 'vite'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const workspaces = ['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb']
-  .map((id, index) => ({ id, name: 'Test workspace ' + index, role: 'ADMIN', timeZone: 'UTC' }))
+  .concat('dddddddd-dddd-dddd-dddd-dddddddddddd', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee')
+  .map((id, index) => ({ id, name: 'Test workspace ' + index, role: ['ADMIN', 'ADMIN', 'AGENT', 'REPORTER'][index], timeZone: 'UTC' }))
 const job = { id: 'cccccccc-cccc-cccc-cccc-cccccccccccc', state: 'OPEN', scanned: 0, scanComplete: false,
   canContinue: false, running: false, retryWaiting: 0, counts: {}, failures: [] }
 
@@ -29,6 +30,8 @@ test('keyboard focus across backfill starts, errors and workspace switches, and 
   const temp = await mkdtemp(join(tmpdir(), 'resolveiq-focus-'))
   let chrome, exited, socket
   let replyToStart
+  let finishLogout
+  const overviewCalls = []
   const server = await createServer({ root, configFile: false, cacheDir: join(temp, 'cache'), logLevel: 'silent',
     server: { host: '127.0.0.1', port: 0, hmr: false },
     plugins: [{ name: 'mock-api', configureServer(vite) {
@@ -38,6 +41,14 @@ test('keyboard focus across backfill starts, errors and workspace switches, and 
         if (path === '/auth/me') return json({ user: { id: 'test-admin', displayName: 'Test Admin' } })
         if (path === '/health') return json({ service: 'resolveiq-api', status: 'ok' })
         if (path === '/workspaces') return json({ workspaces })
+        if (req.method === 'POST' && path === '/auth/logout') {
+          finishLogout = () => { res.statusCode = 204; res.end() }
+          return
+        }
+        if (req.method === 'GET' && path.endsWith('/analytics/summary')) {
+          overviewCalls.push({ path, reply(status, body) { res.statusCode = status; json(body) } })
+          return
+        }
         if (path.endsWith('/incident-assignees')) return json({ assignees: [] })
         if (path.endsWith('/incidents')) return json({ incidents: [], nextCursor: null })
         if (path.endsWith('/embedding-backfills/recovery')) return json({ job: null })
@@ -154,6 +165,78 @@ test('keyboard focus across backfill starts, errors and workspace switches, and 
     return [new URL(url).pathname, response.status, image.naturalWidth, image.naturalHeight]
   })()`)
   assert.deepEqual(icon, ['/favicon.ico', 200, 32, 32])
+  await t.test('workspace overview keyboard, metrics, retry, refresh, access and session cleanup', async () => {
+    const panel = 'document.querySelector(".workspace-overview")'
+    const toggle = panel + '.querySelector("h3 button")'
+    const action = panel + '.querySelector("button[aria-disabled]")'
+    const status = panel + '.querySelector("[role=status]").textContent'
+    const empty = { activeIncidents: 0, activeP1Incidents: 0,
+      incidentsByStatus: { OPEN: 0, ACKNOWLEDGED: 0, IN_PROGRESS: 0, RESOLVED: 0, CLOSED: 0 },
+      activeIncidentsByPriority: { P1: 0, P2: 0, P3: 0, P4: 0 } }
+    const full = { activeIncidents: 6, activeP1Incidents: 1,
+      incidentsByStatus: { OPEN: 2, ACKNOWLEDGED: 1, IN_PROGRESS: 3, RESOLVED: 0, CLOSED: 5 },
+      activeIncidentsByPriority: { P1: 1, P2: 3, P3: 0, P4: 2 } }
+    const call = index => until(() => overviewCalls[index], 'Expected overview request ' + index)
+    async function respond(index, status, body) {
+      const request = await call(index)
+      request.reply(status, body)
+    }
+    await until(async () => {
+      await key('Tab', 9)
+      return evaluate('document.activeElement === ' + toggle)
+    }, 'Dashboard disclosure unreachable by Tab')
+    assert.equal(overviewCalls.length, 0)
+    await key('Enter', 13)
+    await waitFor(status + '.includes("Loading")')
+    assert.ok(await evaluate('document.activeElement === ' + toggle))
+    const first = await call(0)
+    assert.equal(first.path, '/workspaces/' + workspaces[0].id + '/analytics/summary')
+    first.reply(200, full)
+    await waitFor(status + '.includes("last successful refresh")')
+    const cells = selector => evaluate('Array.from(' + panel + '.querySelectorAll("' + selector + '"), e => e.textContent)')
+    assert.deepEqual(await cells('dt,dd'), ['Active incidents','6','Active P1 incidents','1'])
+    assert.deepEqual(await cells('caption'), ['Incidents by status','Active incidents by priority'])
+    assert.deepEqual(await cells('tbody tr'), ['Open2','Acknowledged1','In progress3','Resolved0','Closed5','P11','P23','P30','P42'])
+    await key('Tab', 9)
+    assert.ok(await evaluate('document.activeElement === ' + action))
+    await key('Enter', 13)
+    await key('Enter', 13)
+    await respond(1, 503, { error: 'private-marker' })
+    await waitFor(action + '.textContent.includes("Retry")')
+    assert.ok(await evaluate('document.activeElement === ' + action))
+    assert.ok(!(await evaluate(panel + '.textContent')).includes('private-marker'))
+    await key('Enter', 13)
+    await respond(2, 200, empty)
+    await waitFor(panel + '.textContent.includes("No incidents in this workspace")')
+    assert.deepEqual(await cells('dd,td'), Array(11).fill('0'))
+    assert.equal(overviewCalls.length, 3)
+    await key('Enter', 13)
+    const obsolete = await call(3)
+    await switchWorkspace(2)
+    await waitFor(toggle + '.getAttribute("aria-expanded") === "false"')
+    assert.deepEqual(await cells('td,dd'), [])
+    await evaluate(toggle + '.click()')
+    const agent = await call(4)
+    assert.equal(agent.path, '/workspaces/' + workspaces[2].id + '/analytics/summary')
+    obsolete.reply(401, {})
+    agent.reply(403, {})
+    await waitFor(status + '.includes("do not have access")')
+    await switchWorkspace(3)
+    await waitFor('!' + panel)
+    assert.equal(overviewCalls.length, 5)
+    await switchWorkspace(0)
+    await evaluate(toggle + '.click()')
+    await respond(5, 200, full)
+    await waitFor(panel + '.querySelector("td") !== null')
+    assert.deepEqual(await cells('dd'), ['6', '1'])
+    assert.ok(await evaluate(panel + '.querySelector("time") !== null'))
+    await evaluate('Array.from(document.querySelectorAll("button")).find(b => /sign out|log out/i.test(b.textContent)).click()')
+    await until(() => finishLogout, 'Logout request did not reach the mock')
+    await waitFor('!' + panel)
+    assert.ok(await evaluate('!!document.querySelector(".incident-desk") && !document.querySelector(".sign-in")'))
+    finishLogout()
+    await waitFor('!' + panel + ' && !!document.querySelector(".sign-in")')
+  })
   assert.deepEqual(errors, [])
   await send('Browser.close')
   await exited

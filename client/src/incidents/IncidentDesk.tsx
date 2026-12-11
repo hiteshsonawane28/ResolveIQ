@@ -7,6 +7,7 @@ import type { ViewLocation } from '../lib/useRequestScope'
 import { categories, incidentLocation, labels, priorities, transitions } from './model'
 import type { Assignee, IncidentRow } from './model'
 import { IncidentDetail } from './IncidentDetail'
+import { WorkspaceOverview } from './WorkspaceOverview'
 import { createIncident, loadIncidentPage } from './requests'
 import './incidents.css'
 
@@ -120,6 +121,8 @@ export function IncidentDesk({ workspace, route, session, onSessionExpired }: Pr
         {showCreate ? 'Cancel' : 'New incident'}
       </button>
     </div>
+    {(workspace.role === 'ADMIN' || workspace.role === 'AGENT') &&
+      <WorkspaceOverview key={route.hash} path={path} route={route} session={session} onSessionExpired={onSessionExpired} />}
     {error && <p role="alert" className="notice">{error} {!showCreate && <button onClick={retry}>Retry</button>}</p>}
     {showCreate && <form onSubmit={event => void create(event)} className="incident-create">
       <fieldset disabled={saving || paging}>
