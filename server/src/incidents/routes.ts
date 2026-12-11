@@ -3,8 +3,9 @@ import { Router } from 'express'
 import type { Request } from 'express'
 import type { Auth } from '../auth.ts'
 import { openWorkspace } from '../workspace-access.ts'
-import { addComment, createIncident, findIncident, incidentView, listActivity, listAssignees, listIncidents, updateIncident } from './service.ts'
+import { addComment, createIncident, findIncident, incidentView, listActivity, listAssignees, listIncidents, staffOnly, updateIncident } from './service.ts'
 import type { IncidentScope } from './service.ts'
+import { summarizeIncidentCounts } from './dashboard-summary.ts'
 
 export function incidentRoutes(auth: Auth) {
   const router = Router({ mergeParams: true })
@@ -16,6 +17,16 @@ export function incidentRoutes(auth: Auth) {
   }
   router.get('/incident-assignees', async (request, response) => {
     response.json({ assignees: await inWorkspace(request, listAssignees) })
+  })
+  router.get('/analytics/summary', async (request, response) => {
+    const summary = await inWorkspace(request, async (tx, scope) => {
+      staffOnly(scope)
+      const groups = await tx.incident.groupBy({
+        by: ['status', 'priority'], where: { organizationId: scope.organizationId }, _count: { _all: true },
+      })
+      return summarizeIncidentCounts(groups.map(({ status, priority, _count }) => ({ status, priority, count: _count._all })))
+    })
+    response.json(summary)
   })
   router.get('/incidents', async (request, response) => {
     response.json(await inWorkspace(request, (tx, scope) => listIncidents(tx, scope, request.query)))
