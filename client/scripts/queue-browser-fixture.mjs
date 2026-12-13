@@ -42,8 +42,12 @@ export function queueFixture(workspaces) {
           json({ incident })
         })
       } else if (path === detail) json({ incident })
-      else if (path === detail + '/comments') json({ comments: [], nextCursor: null })
-      else if (path === detail + '/events') json({ events: [], nextCursor: null })
+      else if (path === detail + '/comments') json({ comments: [{
+        id: 'test-internal-note', visibility: 'INTERNAL', body: 'Synthetic internal note', createdAt: '2026-12-01T00:00:00Z',
+      }], nextCursor: 'test-comment-cursor' })
+      else if (path === detail + '/events') json({ events: [{
+        id: 'test-event', type: 'CREATED', details: {}, createdAt: '2026-12-01T00:00:00Z',
+      }], nextCursor: 'test-event-cursor' })
       else if (path === detail + '/ai/recommendations') json({ recommendations: [], availability: 'disabled', nextCursor: null })
       else return false
       return true

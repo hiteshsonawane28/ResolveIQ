@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { queueFixture, verifyAgentQueue, verifyListFailures } from './queue-browser-fixture.mjs'
+import { verifyIncidentDetailDenials } from './incident-detail-browser-fixture.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const workspaces = ['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb']
@@ -171,6 +172,7 @@ test('keyboard focus across backfill starts, errors and workspace switches, and 
     await verifyAgentQueue({ queues, evaluate, waitFor, key, until, switchWorkspace })
   })
   await verifyListFailures(t, { queues, evaluate, waitFor, until, switchWorkspace })
+  await verifyIncidentDetailDenials(t, { evaluate, waitFor, switchWorkspace, reload: () => send('Page.reload') })
   await t.test('workspace overview keyboard, metrics, retry, refresh, access and session cleanup', async () => {
     const panel = 'document.querySelector(".workspace-overview")'
     const toggle = panel + '.querySelector("h3 button")'

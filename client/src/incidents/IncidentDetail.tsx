@@ -16,6 +16,8 @@ const eventNames: Record<string, string> = {
   COMMENT_ADDED: 'Reply added', INTERNAL_NOTE_ADDED: 'Internal note added',
 }
 
+const emptyActivity: Timeline = { comments: [], events: [], commentCursor: null, eventCursor: null }
+
 type Props = {
   path: string; back: string; role: string; assignees: Assignee[]
   route: ViewLocation; session: SessionIdentity
@@ -36,7 +38,7 @@ export function IncidentDetail({ path, back, role, assignees, route, session, on
   const resolutionHint = useId()
   const [incident, setIncident] = useState<Incident>()
   const [status, setStatus] = useState<Status>()
-  const [activity, setActivity] = useState<Timeline>({ comments: [], events: [], commentCursor: null, eventCursor: null })
+  const [activity, setActivity] = useState<Timeline>(emptyActivity)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [conflict, setConflict] = useState(false)
@@ -49,7 +51,13 @@ export function IncidentDetail({ path, back, role, assignees, route, session, on
 
   function report(error: unknown) {
     if (error instanceof ApiError && error.status === 401) onSessionExpired(session, error)
-    else setError(error instanceof Error ? error.message : 'Could not complete the request.')
+    else if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+      setIncident(undefined)
+      setStatus(undefined)
+      setActivity(emptyActivity)
+      setConflict(false)
+      setError('Access to this incident is unavailable.')
+    } else setError(error instanceof Error ? error.message : 'Could not complete the request.')
   }
 
   function reloadIncident() {
