@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import type { FormEvent } from 'react'
 import { api, ApiError } from '../lib/api'
 import type { SessionIdentity } from '../lib/requestScope'
@@ -18,16 +18,26 @@ type Props = {
   onSessionExpired: (identity: SessionIdentity, error: unknown) => void
 }
 
-export function IncidentDesk({ workspace, route, session, onSessionExpired }: Props) {
+export function IncidentDesk(props: Props) {
+  const { signal } = props.session
+  const subscribe = useCallback((notify: () => void) => {
+    signal.addEventListener('abort', notify)
+    return () => signal.removeEventListener('abort', notify)
+  }, [signal])
+  const ended = useSyncExternalStore(subscribe, () => signal.aborted)
+  return ended ? null : <ActiveIncidentDesk key={props.session.generation + ':' + props.workspace.id + ':' + props.workspace.role} {...props} />
+}
+
+function ActiveIncidentDesk({ workspace, route, session, onSessionExpired }: Props) {
   const path = '/workspaces/' + workspace.id
   const href = '#workspace/' + workspace.id + '/incidents'
-  const staff = workspace.role !== 'REPORTER'
+  const staff = workspace.role === 'AGENT' || workspace.role === 'ADMIN'
   const requests = useRequestScope(route, session.signal)
   const location = incidentLocation(route.hash)
   const detail = location.workspaceId === workspace.id ? location.incidentId : undefined
   const [showCreate, setShowCreate] = useState(false)
   const [assignees, setAssignees] = useState<Assignee[]>([])
-  const [filters, setFilters] = useState({ status: '', priority: '', category: '', assigneeId: '' })
+  const [filters, setFilters] = useState({ queue: '', status: '', priority: '', category: '', assigneeId: '' })
   const [rows, setRows] = useState<IncidentRow[]>([])
   const [cursor, setCursor] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
@@ -35,11 +45,21 @@ export function IncidentDesk({ workspace, route, session, onSessionExpired }: Pr
   const [saving, setSaving] = useState(false)
   const [paging, setPaging] = useState(false)
   const [error, setError] = useState('')
+  const [listError, setListError] = useState('')
   const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => value !== '')).toString()
 
   function report(error: unknown) {
     if (error instanceof ApiError && error.status === 401) onSessionExpired(session, error)
     else setError(error instanceof Error ? error.message : 'Could not load incidents.')
+  }
+
+  function reportListError(error: unknown) {
+    if (error instanceof ApiError && error.status === 401) onSessionExpired(session, new ApiError(401, 'Sign in to continue.'))
+    else if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+      setRows([])
+      setCursor(null)
+      setListError('Access to this incident list is unavailable.')
+    } else setListError('Could not load incidents. Try again.')
   }
 
   useEffect(() => {
@@ -58,13 +78,18 @@ export function IncidentDesk({ workspace, route, session, onSessionExpired }: Pr
   }, [staff, path, requests])
 
   useEffect(() => {
-    if (detail) return
+    if (detail) {
+      setRows([])
+      setCursor(null)
+      setPending(true)
+      return
+    }
     void requests.run('list', request => loadIncidentPage(request, path, query, (rows, cursor) => {
       setRows(rows)
       setCursor(cursor)
     }), {
-      start() { setPending(true); setPaging(false); setError(''); setRows([]); setCursor(null) },
-      error: report,
+      start() { setPending(true); setPaging(false); setError(''); setListError(''); setRows([]); setCursor(null) },
+      error: reportListError,
       finish: () => setPending(false),
     })
     return () => requests.cancel('list')
@@ -74,7 +99,12 @@ export function IncidentDesk({ workspace, route, session, onSessionExpired }: Pr
     if (filters[key] === value) return
     requests.cancel('list')
     setPending(true)
-    setFilters({ ...filters, [key]: value })
+    setRows([])
+    setCursor(null)
+    setPaging(false)
+    setError('')
+    setListError('')
+    setFilters(current => ({ ...current, ...(key === 'queue' && { status: '', assigneeId: '' }), [key]: value }))
   }
 
   function retry() {
@@ -103,8 +133,8 @@ export function IncidentDesk({ workspace, route, session, onSessionExpired }: Pr
       setRows(current => [...current, ...rows])
       setCursor(cursor)
     }), {
-      start() { setPaging(true); setError('') },
-      error: report,
+      start() { setPaging(true); setListError('') },
+      error: reportListError,
       finish: () => setPaging(false),
     })
   }
@@ -121,9 +151,10 @@ export function IncidentDesk({ workspace, route, session, onSessionExpired }: Pr
         {showCreate ? 'Cancel' : 'New incident'}
       </button>
     </div>
-    {(workspace.role === 'ADMIN' || workspace.role === 'AGENT') &&
+    {staff &&
       <WorkspaceOverview key={route.hash} path={path} route={route} session={session} onSessionExpired={onSessionExpired} />}
-    {error && <p role="alert" className="notice">{error} {!showCreate && <button onClick={retry}>Retry</button>}</p>}
+    {listError && <p role="alert" className="notice">{listError} <button disabled={saving} onClick={cursor ? more : retry}>Retry</button></p>}
+    {error && <p role="alert" className="notice">{error} {!showCreate && !listError && <button onClick={retry}>Retry</button>}</p>}
     {showCreate && <form onSubmit={event => void create(event)} className="incident-create">
       <fieldset disabled={saving || paging}>
         <label>Title<input name="title" required maxLength={160} autoFocus /></label>
@@ -131,11 +162,16 @@ export function IncidentDesk({ workspace, route, session, onSessionExpired }: Pr
         <button className="primary">Submit incident</button>
       </fieldset>
     </form>}
-    <fieldset className="incident-filters" disabled={saving || paging}>
-      <label>Status<select value={filters.status} onChange={e => changeFilter('status', e.target.value)}>
+    <fieldset className="incident-filters" disabled={saving}>
+      {staff && <label>Queue<select name="queue" value={filters.queue} onChange={e => changeFilter('queue', e.target.value)}>
+        <option value="">All incidents</option>
+        <option value="unassigned-active">Unassigned active</option>
+        <option value="my-active">My active</option>
+      </select></label>}
+      {!filters.queue && <label>Status<select value={filters.status} onChange={e => changeFilter('status', e.target.value)}>
         <option value="">All statuses</option>
         {(Object.keys(transitions) as (keyof typeof transitions)[]).map(status => <option key={status} value={status}>{labels[status]}</option>)}
-      </select></label>
+      </select></label>}
       <label>Priority<select value={filters.priority} onChange={e => changeFilter('priority', e.target.value)}>
         <option value="">All priorities</option>
         {priorities.map(priority => <option key={priority}>{priority}</option>)}
@@ -144,13 +180,13 @@ export function IncidentDesk({ workspace, route, session, onSessionExpired }: Pr
         <option value="">All categories</option>
         {categories.map(category => <option key={category} value={category}>{labels[category]}</option>)}
       </select></label>
-      {staff && <label>Assignee<select value={filters.assigneeId} onChange={e => changeFilter('assigneeId', e.target.value)}>
+      {staff && !filters.queue && <label>Assignee<select value={filters.assigneeId} onChange={e => changeFilter('assigneeId', e.target.value)}>
         <option value="">All assignees</option>
         {assignees.map(person => <option key={person.id} value={person.id}>{person.displayName}</option>)}
       </select></label>}
     </fieldset>
     {pending && <p role="status">Loading incidents…</p>}
-    {!pending && !error && rows.length === 0 && <p className="muted">No incidents match this view.</p>}
+    {!pending && !error && !listError && rows.length === 0 && <p className="muted">No incidents match this view.</p>}
     {rows.length > 0 && <ul className="incident-list">
       {rows.map(incident => <li key={incident.id}>
         <a href={href + '/' + incident.id}>

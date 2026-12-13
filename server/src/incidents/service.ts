@@ -1,6 +1,7 @@
 import { IncidentCategory, IncidentPriority, IncidentStatus } from '@prisma/client'
 import type { Incident, IncidentEventType, IncidentVisibility, Prisma, WorkspaceRole } from '@prisma/client'
 import { HttpError, textField, uuid } from '../http.ts'
+import { staffQueueFilter } from './queue-semantics.ts'
 
 export type IncidentScope = { organizationId: string; userId: string; role: WorkspaceRole }
 type Tx = Prisma.TransactionClient
@@ -88,6 +89,14 @@ export function page<T>(rows: T[], cursor: (row: T) => string) {
 
 export async function listIncidents(tx: Tx, scope: IncidentScope, query: Record<string, unknown>) {
   const where = visibleIncidents(scope)
+  if (query.queue !== undefined) {
+    staffOnly(scope)
+    if (query.queue !== 'unassigned-active' && query.queue !== 'my-active') throw new HttpError(400, 'Invalid staff queue.')
+    if (query.status !== undefined || query.assigneeId !== undefined) {
+      throw new HttpError(400, 'Staff queues cannot be combined with status or assignee filters.')
+    }
+    Object.assign(where, staffQueueFilter(query.queue, scope.userId))
+  }
   if (query.status !== undefined) where.status = enumValue(query.status, IncidentStatus, 'status')
   if (query.priority !== undefined) where.priority = enumValue(query.priority, IncidentPriority, 'priority')
   if (query.category !== undefined) where.category = enumValue(query.category, IncidentCategory, 'category')

@@ -89,6 +89,30 @@ try {
     await expect(404, aIncidents + '/' + foreignIncident.id + suffix, admin)
   }
   await expect(404, bIncidents, agent)
+  const unassigned = aIncidents + '?queue=unassigned-active'
+  const mine = aIncidents + '?queue=my-active'
+  const ids = async (path, actor) => (await expect(200, path, actor)).data.incidents.map(row => row.id)
+  await owner.$transaction(async tx => {
+    await setContext(tx, 'resolveiq.workspace_id', workspaces[1])
+    await tx.membership.createMany({ data: { organizationId: workspaces[1], userId: other.id, role: 'AGENT', active: false } })
+  })
+  for (const queue of ['unassigned-active', 'my-active']) {
+    const suffix = '?queue=' + queue
+    await expect(401, aIncidents + suffix)
+    await expect(403, aIncidents + suffix, reporter)
+    await expect(404, bIncidents + suffix, agent)
+    await expect(404, bIncidents + suffix, other)
+  }
+  await expect(201, b + '/members', foreign, 'POST', { email: agent.email, role: 'AGENT' })
+  assert.deepEqual(await ids(unassigned, agent), [second.id, own.id])
+  assert.deepEqual(await ids(unassigned, admin), [second.id, own.id])
+  assert.deepEqual(await ids(bIncidents + '?queue=unassigned-active', agent), [foreignIncident.id])
+  await expect(200, bIncidents + '/' + foreignIncident.id, agent, 'PATCH', { version: 1, assigneeId: agent.id })
+  assert.deepEqual(await ids(bIncidents + '?queue=my-active', agent), [foreignIncident.id])
+  for (const query of ['queue=', 'queue=unknown', 'queue=my-active&queue=unassigned-active',
+    'queue=my-active&status=OPEN', 'queue=unassigned-active&assigneeId=' + agent.id]) {
+    await expect(400, aIncidents + '?' + query, agent)
+  }
   await expect(404, ownPath, foreign, 'PATCH', { version: 1, priority: 'P1' })
   await expect(403, ownPath, reporter, 'PATCH', { version: 1, priority: 'P1' })
   await expect(403, a + '/incident-assignees', reporter)
@@ -99,11 +123,16 @@ try {
   await expect(409, ownPath, agent, 'PATCH', { version: 1, status: 'CLOSED' })
   await expect(400, ownPath, agent, 'PATCH', { version: 1, category: 'UNKNOWN' })
 
-  const assigned = (await expect(200, ownPath, admin, 'PATCH', {
+  const assigned = (await expect(200, ownPath, agent, 'PATCH', {
     version: 1, assigneeId: agent.id, priority: 'P2', category: 'NETWORK', status: 'ACKNOWLEDGED',
   })).data.incident
   assert.equal(assigned.assigneeId, agent.id)
   assert.equal(assigned.version, 2)
+  assert.deepEqual(await ids(unassigned, agent), [second.id])
+  assert.deepEqual(await ids(mine + '&priority=P2&category=NETWORK', agent), [own.id])
+  assert.deepEqual(await ids(mine + '&priority=P2&category=OTHER', agent), [])
+  assert.deepEqual(await ids(mine + '&priority=P1&category=NETWORK', agent), [])
+  assert.deepEqual(await ids(mine + '&userId=' + agent.id, admin), [])
   assert.deepEqual((await expect(200, aIncidents + '?status=ACKNOWLEDGED&priority=P2&category=NETWORK&assigneeId=' + agent.id, agent))
     .data.incidents.map(row => row.id), [own.id])
 
@@ -159,12 +188,16 @@ try {
   assert.equal(afterRace.filter(event => event.type === 'CLASSIFICATION_CHANGED').length, 2)
 
   await expect(200, ownPath, agent, 'PATCH', { version: 3, status: 'IN_PROGRESS' })
+  assert.deepEqual(await ids(mine, agent), [own.id])
   await expect(400, ownPath, agent, 'PATCH', { version: 4, status: 'RESOLVED' })
   await expect(200, ownPath, agent, 'PATCH', { version: 4, status: 'RESOLVED', resolution: 'Restored service' })
+  assert.deepEqual(await ids(mine, agent), [])
   assert.equal((await expect(200, ownPath, reporter)).data.incident.resolution, 'Restored service')
   await expect(200, ownPath, admin, 'PATCH', { version: 5, status: 'CLOSED' })
+  assert.deepEqual(await ids(mine, agent), [])
   await expect(400, ownPath, agent, 'PATCH', { version: 6, status: 'IN_PROGRESS' })
   await expect(200, ownPath, agent, 'PATCH', { version: 6, status: 'IN_PROGRESS', reason: 'Issue recurred', assigneeId: null })
+  assert.deepEqual(await ids(unassigned, agent), [second.id, own.id])
 
   // Make the history write fail inside the real transaction and check the incident and number roll back.
   await assert.rejects(scoped(reporter, workspaces[0], tx => {
@@ -182,6 +215,34 @@ try {
   const rest = (await expect(200, aIncidents + '?before=' + first.nextCursor, agent)).data
   assert.equal(rest.nextCursor, null)
   assert.equal(new Set([...first.incidents, ...rest.incidents].map(row => row.id)).size, 28)
+
+  const expected = { 'my-active': [], 'unassigned-active': [] }
+  for (let index = 0; index < 52; index++) {
+    const row = await incident(aIncidents, reporter, 'Paged queue ' + index)
+    const owned = index % 2 === 0
+    await expect(200, aIncidents + '/' + row.id, agent, 'PATCH', {
+      version: 1, category: 'HARDWARE', ...(owned && { assigneeId: agent.id }),
+    })
+    expected[owned ? 'my-active' : 'unassigned-active'].unshift(row.id)
+  }
+  for (const [preset, expectedIds] of Object.entries(expected)) {
+    const path = aIncidents + '?category=HARDWARE&queue=' + preset
+    const page = (await expect(200, path, agent)).data
+    assert.equal(page.incidents.length, 25)
+    assert.ok(page.nextCursor)
+    const tail = (await expect(200, path + '&before=' + page.nextCursor, agent)).data
+    assert.equal(tail.nextCursor, null)
+    assert.deepEqual([...page.incidents, ...tail.incidents].map(row => row.id), expectedIds)
+  }
+  await expect(204, '/auth/logout', agent, 'POST')
+  await expect(401, mine, agent)
+  await expect(401, unassigned, agent)
+  await owner.$transaction(async tx => {
+    await setContext(tx, 'resolveiq.user_id', admin.id)
+    assert.equal((await tx.session.updateMany({ where: { userId: admin.id }, data: { expiresAt: new Date(0) } })).count, 1)
+  })
+  await expect(401, mine, admin)
+  console.log('PASS: scoped staff queues, identity, workflow, filters, and interleaved pagination.')
 
   await expect(204, '/auth/logout', reporter, 'POST')
   await expect(401, ownPath, reporter)

@@ -8,6 +8,7 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { queueFixture, verifyAgentQueue, verifyListFailures } from './queue-browser-fixture.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const workspaces = ['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb']
@@ -32,6 +33,7 @@ test('keyboard focus across backfill starts, errors and workspace switches, and 
   let replyToStart
   let finishLogout
   const overviewCalls = []
+  const queues = queueFixture(workspaces)
   const server = await createServer({ root, configFile: false, cacheDir: join(temp, 'cache'), logLevel: 'silent',
     server: { host: '127.0.0.1', port: 0, hmr: false },
     plugins: [{ name: 'mock-api', configureServer(vite) {
@@ -49,8 +51,7 @@ test('keyboard focus across backfill starts, errors and workspace switches, and 
           overviewCalls.push({ path, reply(status, body) { res.statusCode = status; json(body) } })
           return
         }
-        if (path.endsWith('/incident-assignees')) return json({ assignees: [] })
-        if (path.endsWith('/incidents')) return json({ incidents: [], nextCursor: null })
+        if (queues.handle(req, res, path, json)) return
         if (path.endsWith('/embedding-backfills/recovery')) return json({ job: null })
         if (req.method === 'POST' && path.endsWith('/embedding-backfills')) {
           replyToStart = status => { replyToStart = undefined; res.statusCode = status; json(status === 200 ? { job } : {}) }
@@ -165,6 +166,11 @@ test('keyboard focus across backfill starts, errors and workspace switches, and 
     return [new URL(url).pathname, response.status, image.naturalWidth, image.naturalHeight]
   })()`)
   assert.deepEqual(icon, ['/favicon.ico', 200, 32, 32])
+  await t.test('Agent queue selection, pagination, retry and ownership lifecycle', async () => {
+    await switchWorkspace(2)
+    await verifyAgentQueue({ queues, evaluate, waitFor, key, until, switchWorkspace })
+  })
+  await verifyListFailures(t, { queues, evaluate, waitFor, until, switchWorkspace })
   await t.test('workspace overview keyboard, metrics, retry, refresh, access and session cleanup', async () => {
     const panel = 'document.querySelector(".workspace-overview")'
     const toggle = panel + '.querySelector("h3 button")'
@@ -191,6 +197,7 @@ test('keyboard focus across backfill starts, errors and workspace switches, and 
     assert.ok(await evaluate('document.activeElement === ' + toggle))
     const first = await call(0)
     assert.equal(first.path, '/workspaces/' + workspaces[0].id + '/analytics/summary')
+    await evaluate('document.querySelector("select[name=queue]").value = "my-active"; document.querySelector("select[name=queue]").dispatchEvent(new Event("change",{bubbles:true}))')
     first.reply(200, full)
     await waitFor(status + '.includes("last successful refresh")')
     const cells = selector => evaluate('Array.from(' + panel + '.querySelectorAll("' + selector + '"), e => e.textContent)')
@@ -223,6 +230,7 @@ test('keyboard focus across backfill starts, errors and workspace switches, and 
     await waitFor(status + '.includes("do not have access")')
     await switchWorkspace(3)
     await waitFor('!' + panel)
+    assert.ok(await evaluate('!document.querySelector("select[name=queue]") && document.querySelector(".incident-desk h2").textContent === "My incidents"'))
     assert.equal(overviewCalls.length, 5)
     await switchWorkspace(0)
     await evaluate(toggle + '.click()')
@@ -230,12 +238,26 @@ test('keyboard focus across backfill starts, errors and workspace switches, and 
     await waitFor(panel + '.querySelector("td") !== null')
     assert.deepEqual(await cells('dd'), ['6', '1'])
     assert.ok(await evaluate(panel + '.querySelector("time") !== null'))
+    assert.ok(await evaluate('document.querySelector(".incident-list").textContent.includes("Admin workspace fixture")'))
+    const pendingPage = queues.holdNextList()
+    await evaluate('Array.from(document.querySelectorAll(".incident-desk button")).find(b => b.textContent === "Load older incidents").click()')
+    await until(() => pendingPage.reply, 'Expected a pending incident page during logout')
     await evaluate('Array.from(document.querySelectorAll("button")).find(b => /sign out|log out/i.test(b.textContent)).click()')
     await until(() => finishLogout, 'Logout request did not reach the mock')
     await waitFor('!' + panel)
-    assert.ok(await evaluate('!!document.querySelector(".incident-desk") && !document.querySelector(".sign-in")'))
+    assert.ok(await evaluate('!document.querySelector(".incident-desk") && !document.querySelector(".sign-in")'))
+    pendingPage.reply()
     finishLogout()
     await waitFor('!' + panel + ' && !!document.querySelector(".sign-in")')
+  })
+  await t.test('a current expired queue session clears the desk', async () => {
+    await send('Page.reload')
+    await waitFor('!!document.querySelector(".incident-list a")')
+    const expired = queues.holdNextList()
+    await evaluate('document.querySelector("select[name=queue]").value = "my-active"; document.querySelector("select[name=queue]").dispatchEvent(new Event("change",{bubbles:true}))')
+    await until(() => expired.reply, 'Expected current queue request')
+    expired.reply(401)
+    await waitFor('!!document.querySelector(".sign-in") && !document.querySelector(".incident-desk")')
   })
   assert.deepEqual(errors, [])
   await send('Browser.close')

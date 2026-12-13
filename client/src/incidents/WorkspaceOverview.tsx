@@ -1,4 +1,4 @@
-import { useCallback, useId, useState, useSyncExternalStore } from 'react'
+import { useId, useState } from 'react'
 import type { SessionIdentity } from '../lib/requestScope'
 import { useRequestScope } from '../lib/useRequestScope'
 import type { ViewLocation } from '../lib/useRequestScope'
@@ -13,17 +13,7 @@ type Props = {
   onSessionExpired: (identity: SessionIdentity, error: unknown) => void
 }
 
-export function WorkspaceOverview(props: Props) {
-  const { signal } = props.session
-  const subscribe = useCallback((notify: () => void) => {
-    signal.addEventListener('abort', notify)
-    return () => signal.removeEventListener('abort', notify)
-  }, [signal])
-  const ended = useSyncExternalStore(subscribe, () => signal.aborted)
-  return ended ? null : <ActiveWorkspaceOverview key={props.session.generation} {...props} />
-}
-
-function ActiveWorkspaceOverview({ path, route, session, onSessionExpired }: Props) {
+export function WorkspaceOverview({ path, route, session, onSessionExpired }: Props) {
   const id = useId()
   const requests = useRequestScope(route, session.signal)
   const [open, setOpen] = useState(false)

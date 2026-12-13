@@ -1,4 +1,5 @@
 import type { IncidentPriority, IncidentStatus } from '@prisma/client'
+import { isActiveIncidentStatus } from './queue-semantics.ts'
 
 export type IncidentCountGroup = Readonly<{
   status: IncidentStatus
@@ -42,7 +43,7 @@ export function summarizeIncidentCounts(groups: readonly IncidentCountGroup[]): 
     seen.add(pair)
 
     incidentsByStatus[status] = addCount(incidentsByStatus[status], count)
-    if (status === 'OPEN' || status === 'ACKNOWLEDGED' || status === 'IN_PROGRESS') {
+    if (isActiveIncidentStatus(status)) {
       activeIncidentsByPriority[priority] = addCount(activeIncidentsByPriority[priority], count)
       activeIncidents = addCount(activeIncidents, count)
     }
