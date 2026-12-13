@@ -1,0 +1,68 @@
+name: Backend Linux verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out approved source
+        uses: actions/checkout@v6
+        with:
+          ref: d666a1d0d6eb1598a4c0b0e80138f5bcee509914
+          persist-credentials: false
+
+      - name: Verify source commit
+        run: test "$(git rev-parse HEAD)" = d666a1d0d6eb1598a4c0b0e80138f5bcee509914
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22.22.1'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Show toolchain versions
+        run: |
+          node --version
+          npm --version
+
+      - name: Install locked dependencies
+        run: npm ci --include=dev
+
+      - name: Generate Prisma Client
+        run: npm run db:generate -w server
+
+      - name: Build server
+        run: npm run build -w server
+
+      - name: Check compiled JavaScript syntax
+        run: |
+          node --check server/dist/index.js
+          node --check server/dist/server-lifecycle.js
+
+      - name: Verify installed versions and generated Client
+        run: |
+          npm ls prisma @prisma/client @prisma/config deepmerge-ts effect --all
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const expected = {
+            prisma: '6.19.3',
+            '@prisma/client': '6.19.3',
+            '@prisma/config': '6.19.3',
+            'deepmerge-ts': '8.0.0',
+            effect: '3.22.1',
+          };
+          for (const [name, version] of Object.entries(expected)) {
+            const actual = require('./node_modules/' + name + '/package.json').version;
+            assert.equal(actual, version, name + ' version');
+          }
+          assert.equal(require('@prisma/client').Prisma.prismaVersion.client, '6.19.3');
+          NODE
+
+      - name: Confirm verification checks passed
+        run: echo "Backend Linux verification checks passed."
