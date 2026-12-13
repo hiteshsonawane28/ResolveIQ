@@ -1,302 +1,113 @@
 # ResolveIQ
 
-Phase 1 provides a local React interface and Express API. The startup page calls `/api/health` and displays the connection result. Health describes the API process only. The database setup and isolation checks are documented under Phase 2.
+ResolveIQ is a workspace-based IT help desk portfolio project. It brings incident intake, staff queues, assignment, and incident history into one interface. AI can suggest a category and priority, and a staff member decides whether to apply either suggestion.
 
-## Local setup in PowerShell
+## What works today
 
-Use Node.js 22.22.1 or a compatible supported LTS release and npm 10 or later. Run commands from the repository root. Git was initialized with `git init -b main`.
+| Role | Typical workflow |
+| --- | --- |
+| Reporter | Submit an incident, view its progress, and add public replies. Reporters can see their own incidents and reporter-visible resolution summaries. |
+| Agent | Triage and assign incidents, update their status, add internal notes, and review AI suggestions. Use the staff queues and workspace dashboard to see what needs attention. |
+| Admin | Manage workspace settings and add registered users as Agents or Reporters. Admins also have the staff incident workflow and can review and run embedding backfill batches. |
+
+- **Accounts and workspace membership.** Registration, sign-in, and sign-out use bcrypt password hashing, a JWT in an HttpOnly cookie, and a database-backed session that is checked on protected requests and revoked on sign-out.
+- **Incident management.** Staff can assign, categorize, prioritize, resolve, and reopen incidents. Public replies, internal notes, and activity history follow role-based visibility rules. Version checks detect concurrent edits.
+- **Staff dashboard and queues.** Workspace Overview shows current incident totals by status and active priority. The incident list offers **All incidents**, **Unassigned active**, and **My active** presets for staff.
+- **AI-assisted triage.** Agents and Admins can generate category and priority recommendations and accept, edit and accept, or reject them. Suggestions require human review before they change the incident.
+- **Similar incident search.** Staff can find up to five matches among a bounded set of current cached embeddings in their workspace. Search uses deterministic mock embeddings and cosine similarity. An incident without a current embedding cannot appear as a match.
+- **Admin-controlled backfill.** Admins review incident text, approve it, and process it in batches. Progress is stored so an interrupted job can be resumed. The workflow advances through Admin actions.
+
+## Architecture
+
+| Area | Implementation |
+| --- | --- |
+| Frontend | React, TypeScript, and Vite in [`client/`](client). The browser uses relative `/api` requests, which Vite forwards to Express during local development. |
+| Backend | Node.js, Express, and TypeScript in [`server/`](server). The REST API handles sessions, workspace permissions, incident workflows, and AI review actions. |
+| Data | PostgreSQL and Prisma. The [schema](server/prisma/schema.prisma) and [migrations](server/prisma/migrations) define workspaces, incidents, activity, AI reviews, and backfill jobs. Embeddings are stored as PostgreSQL arrays. |
+| Tenant isolation | The API verifies active workspace membership and role before scoped operations. Database context is transaction-local, and PostgreSQL row-level security (RLS) enforces access to tenant records. The application uses a restricted database role. |
+
+## Local quick start
+
+Run these steps from the root of a fresh checkout using Windows PowerShell. Use Git, Node.js 22.22.1 as the validated development version, npm 10 or later, and a separately provisioned PostgreSQL 18.7 instance for the isolated workflow below.
+
+### 1. Install dependencies and generate Prisma Client
 
 ```powershell
-Set-Location (git rev-parse --show-toplevel)
 npm.cmd ci
-npm.cmd run dev
-```
-
-The initial dependency installation uses `npm.cmd install` to generate package-lock.json. Subsequent checkouts use `npm.cmd ci` with the committed lockfile. Open http://127.0.0.1:5173 and look for **Connected**. Leave the terminal open while developing. Press Ctrl+C to stop both processes.
-
-## Configuration
-
-Defaults work immediately. To customize them, copy the examples once from the root.
-
-```powershell
-if (!(Test-Path client/.env)) { Copy-Item client/.env.example client/.env }
-if (!(Test-Path server/.env)) { Copy-Item server/.env.example server/.env }
-```
-
-Set PORT in server/.env and match that port in API_PROXY_TARGET in client/.env. Restart development after editing. Vite forwards browser requests under /api to Express. Keep private credentials on the server.
-
-## Checks
-
-With development running, open a second PowerShell terminal.
-
-```powershell
-Invoke-RestMethod http://127.0.0.1:3001/api/health
-Invoke-RestMethod http://127.0.0.1:5173/api/health
-```
-
-Both should return service resolveiq-api and status ok. To run either workspace separately, use `npm.cmd run dev:client` or `npm.cmd run dev:server`.
-
-Stop development before testing the compiled server on the same port.
-
-```powershell
-npm.cmd run build
-npm.cmd start
-```
-
-The build type-checks both workspaces, bundles the client into client/dist and compiles the server into server/dist. The start command serves the compiled API. The client build is static and expects /api on the same origin when hosted.
-
-## Layout
-
-- client/src/App.tsx contains the startup screen. client/src/lib contains browser API calls.
-- client/vite.config.ts configures React and the development proxy.
-- server/src/index.ts configures the local HTTP server and health endpoint.
-- The root package.json coordinates both npm workspaces. Each workspace declares its own application dependencies.
-
-The root pins the official WebAssembly distribution of Rollup because Windows Application Control blocked the native Rollup module on this machine.
-
-## Phase 2 database setup
-
-The database foundation has two tables. An organization represents a workspace. Its settings row belongs to that organization through a foreign key. PostgreSQL enforces row-level security on both tables. The Express health endpoint continues to report process health independently.
-
-## Isolated database commands
-
-Repository migration and database fixture commands run only against
-`resolveiq_stage3` on `127.0.0.1:55433`. The target guard checks the configured URL
-before connecting, then verifies the live server, database marker and restricted
-role before allowing migrations or fixture writes.
-
-```powershell
 npm.cmd run db:generate -w server
+```
+
+The lockfile is committed. Prisma Client generation does not apply migrations.
+
+### 2. Prepare the isolated local database
+
+The guarded database commands expect PostgreSQL **18.7** on **`127.0.0.1:55433`**, with a separate database named **`resolveiq_stage3`**. Provision this database independently. This checkout does not include an automated bootstrap for this target. The legacy initializer and the database URL in the environment example refer to a different target. Use neither for this setup.
+
+Before running database commands, verify these prerequisites with the administrator of the isolated instance.
+
+- Create two password-authenticated logins, `resolveiq_migrate` and `resolveiq_app`. Use `resolveiq_migrate` to own the isolated database and apply migrations. Give `resolveiq_app` database connectivity and the restricted grants supplied by the migrations. Neither role should be a superuser or have `BYPASSRLS`, `CREATEDB`, `CREATEROLE`, or replication privileges. Keep the runtime role separate from the migration owner.
+- Set the isolated database comment to the exact marker below. The [target guard](server/scripts/isolated-db.mjs) checks the comment, version, database, listener address, and role before allowing migration or fixture operations.
+
+  ```text
+  ResolveIQ Stage 3 isolated development: 5b98362f-3ebe-401e-9e65-b3b62335cf70
+  ```
+
+- Save the two guarded connection settings in `resolveiq-app.env` and `resolveiq-migrate.env`. Their default location is the ignored `.local-postgres/credentials/` directory. To use a different private directory, set `RESOLVEIQ_ISOLATED_CREDENTIALS_DIR` in PowerShell. Relative paths resolve from the repository root.
+- Each credential file needs a `DATABASE_URL` for its matching role, pointing to `127.0.0.1:55433/resolveiq_stage3`. Percent-encode characters in the password that have special meaning in a URL. The guarded URLs must omit query parameters and fragments.
+
+### 3. Create the local environment files and replace the JWT placeholder
+
+```powershell
+if (!(Test-Path -LiteralPath client/.env)) { Copy-Item client/.env.example client/.env }
+if (!(Test-Path -LiteralPath server/.env)) { Copy-Item server/.env.example server/.env }
+```
+
+- In `server/.env`, **replace** the example `DATABASE_URL` with the same restricted application URL from `resolveiq-app.env`. The normal runtime reads `server/.env` separately from the guarded tooling.
+- Run the command below locally to generate a random 32-byte signing secret as 64 hexadecimal characters. Replace the entire value after `JWT_SECRET=` in `server/.env` with that output. Keep one `JWT_SECRET` line, keep the value private, and retain it between restarts. If the file already has a real secret, keep it unless you intend to invalidate existing sessions.
+
+  ```powershell
+  node -p "require('node:crypto').randomBytes(32).toString('hex')"
+  ```
+
+- For the demo, set `AI_PROVIDER=mock` in `server/.env`. Triage is disabled by default, so this setting explicitly enables the local mock. **No live Gemini key is needed.** Similarity search and backfill use the local mock embedding provider independently of triage configuration.
+- Keep the default API port `3001` and UI port `5173` for this walkthrough. If changing the API port, update both `PORT` in `server/.env` and `API_PROXY_TARGET` in `client/.env`.
+
+### 4. Apply migrations to the isolated database and start
+
+After the isolated instance, roles, and credential files are ready, check the migration status. On a newly provisioned database, unapplied migrations are expected. If the target guard fails, correct the isolated setup before continuing.
+
+```powershell
 npm.cmd run db:status -w server
 npm.cmd run db:migrate -w server
-npm.cmd run db:test -w server
-```
-
-The isolated tooling reads `resolveiq-app.env` and `resolveiq-migrate.env`
-from the ignored `.local-postgres/credentials` directory by default. To keep
-using an existing private credential directory, set
-`$env:RESOLVEIQ_ISOLATED_CREDENTIALS_DIR` in PowerShell to its path. Absolute
-paths are accepted. Relative paths are resolved from the repository root.
-Keep the files private. The regular application launch scripts continue to
-read `server/.env`.
-
-The migration role creates tables and policies. The restricted application role reads its organization and manages its settings. Server code passes a trusted workspace ID to withWorkspace for one transaction. Missing context grants access to zero workspace rows. A later authentication layer must verify membership before choosing that ID.
-
-The integration test creates two uniquely named, temporary workspaces, exercises the restricted login and removes only its own fixtures. The legacy project-local PostgreSQL cluster on port 55432 is separate from these commands. Its existing start and stop commands are:
-
-```powershell
-.\.local-postgres\pgsql\bin\pg_ctl.exe -D .local-postgres/data -l .local-postgres/postgres.log -w start
-.\.local-postgres\pgsql\bin\pg_ctl.exe -D .local-postgres/data -w stop
-```
-
-## Authentication and workspaces
-
-The server needs a local JWT signing key as well as DATABASE_URL. Generate a
-random key once if server/.env does not already have JWT_SECRET. Keep the key
-private and reuse it between restarts so existing sessions stay valid.
-
-```powershell
-if (!(Select-String -LiteralPath server/.env -Pattern '^JWT_SECRET=' -Quiet)) {
-    $key = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-    Add-Content -LiteralPath server/.env -Value "`nJWT_SECRET=$key"
-}
-npm.cmd run db:generate -w server
-npm.cmd run db:migrate -w server
 npm.cmd run dev
 ```
 
-Open http://127.0.0.1:5173, register, then create a workspace. The creator is its
-admin. Admins can update the workspace time zone and add already registered users
-by email as agents or reporters. Agents and reporters can open workspaces they
-belong to. Accounts added to a workspace can see it after signing in again or
-reloading the page.
+Open [http://127.0.0.1:5173](http://127.0.0.1:5173). **API connection: Connected** indicates that Express is responding to the health request. To verify that the full local setup works, register an account, create a workspace, and submit a synthetic incident.
 
-Passwords use bcrypt with a 12-character minimum and a 72-byte UTF-8 maximum.
-The signed JWT is stored in an HTTP-only, SameSite cookie for 30 minutes. The
-server checks its corresponding session in PostgreSQL on every protected
-request. Signing out revokes that session. In production, use HTTPS and
-NODE_ENV=production so the session cookie requires a secure connection.
+## Try the mock demo
 
-Express verifies active membership and the required role before setting a
-workspace ID for the database transaction. Membership queries are scoped to the
-signed-in user. The existing organization and settings policies isolate the
-selected workspace. Browser mutations use the same-origin API and require the
-X-ResolveIQ-Request header.
+1. Create a workspace and use a separate registered account as a Reporter. Add it from the workspace Admin account, then submit an incident as the Reporter.
+2. Open the incident as an Agent or Admin. Assign it, add an internal note, and generate category and priority suggestions. Accept or reject a suggestion and inspect the activity history.
+3. Open **Workspace overview** and try the staff queue presets. Resolve the incident with a reporter-visible summary, then check the Reporter view.
+4. To demonstrate similar search, create several synthetic incidents with related titles and descriptions. An Admin can prepare, review, approve, and process an embedding batch. A cold cache can return no matches even when incidents exist.
+
+## Development checks
 
 ```powershell
-npm.cmd run db:test -w server
-npm.cmd run db:test:auth -w server
-```
-
-Run both integration tests against the local development database. They create
-and remove their own fixtures.
-
-## Incident management
-
-Select a workspace and open **New incident**. New incidents start **Open**, with
-priority **P3**, category **Other**, and no assignee. Incident numbers start at
-INC-0001 in each workspace.
-
-Reporters can view their own incidents and post replies. Agents and Admins can
-assign incidents to active staff, change priority and category, move incidents
-through their lifecycle, and post internal notes. Resolving requires a summary.
-Reopening returns the incident to In progress and requires a reason.
-
-Use the activity panel to see status changes and other events. If somebody
-saves an incident while you are editing, reload the incident to review their
-changes before saving again.
-
-Run the incident integration suite against the local development database:
-
-```powershell
-npm.cmd run db:migrate -w server
-npm.cmd run db:test:incidents -w server
-npm.cmd run db:test:auth -w server
-npm.cmd run db:test -w server
+npm.cmd run test:incidents -w client
+npm.cmd run test:dashboard -w client
+npm.cmd run test:similar -w client
+npm.cmd run test:backfill -w client
+node --experimental-strip-types --test client/scripts/test-incident-detail-denials.mjs
+npm.cmd run test:ai -w server
 npm.cmd run build
 ```
 
-## AI provider foundation
+The listed tests use synthetic or mocked data and require no database or live AI key. The build creates a static frontend bundle and compiles the server. `npm.cmd start` starts the compiled API only. The guarded database integration scripts in [`server/package.json`](server/package.json) are separate from these checks and create and clean up synthetic fixtures on the dedicated isolated target.
 
-ResolveIQ starts with AI disabled. Set AI_PROVIDER in server/.env to choose a
-provider. This phase provides server-side configuration, response schemas, and
-provider adapters. It does not add AI routes or send incident data at startup.
+## Development status and limitations
 
-| Variable | Value |
-| --- | --- |
-| AI_PROVIDER | disabled (default), mock, or gemini |
-| GEMINI_API_KEY | Required for gemini. Keep it in server/.env. REPLACE_WITH_YOUR_API_KEY is a placeholder only. |
-| GEMINI_TEXT_MODEL | Required for gemini. Use a currently supported text model ID, such as gemini-3.5-flash-lite. |
-| GEMINI_EMBEDDING_MODEL | Required for gemini configuration, reserved for a later stage. Example model ID is gemini-embedding-2. |
-| GEMINI_TIMEOUT_MS | Optional whole number from 1 to 60000 milliseconds. Default is 10000. |
-
-Set AI_PROVIDER=mock to select the deterministic development provider. The mock
-needs no key and performs no network requests. Both disabled and mock ignore
-Gemini-specific variables. Setting AI_PROVIDER=gemini requires all three
-credential/model fields. Invalid configuration prevents the provider from
-being created, while the API starts with a generic diagnostic.
-
-Use an ignored server environment file for any actual credentials. The
-provider sends only the validated title and description supplied by its
-caller. The contracts reject extra fields. Gemini responses are advisory
-drafts even when they pass validation. Live testing should use reviewed
-synthetic text.
-
-Run the provider suite from the repository root:
-
-```powershell
-npm.cmd run test:ai -w server
-```
-
-The suite injects provider responses and failures. It needs no Gemini key,
-database connection, or paid service.
-
-## AI categorization and priority
-
-In local development, set AI_PROVIDER=mock in server/.env and restart the
-server to try deterministic recommendations without a key. Open an incident
-as an Agent or Admin and choose **Generate recommendations**. Category and
-priority are independent drafts. Accept the suggestion, edit it before
-accepting, or reject it. Reviews are visible to staff in the incident's AI
-panel. Generate again if the source incident changes.
-
-Each uncached generation makes two bounded provider calls. The endpoint permits
-one generation in flight per workspace and four per server instance. Retry
-after an in-flight request completes. Normal incident operations remain
-available when the provider is disabled or returns an error.
-
-For live Gemini, the server requires explicit approval of reviewed synthetic
-incident text. GEMINI_APPROVED_INPUTS is a comma-separated list of
-workspace-uuid:incident-uuid:sha256-hex entries. Compute each digest from the
-UTF-8 serialization JSON.stringify([title, description]) using the exact
-stored title and description. Changing either field requires a new approval.
-Leave this setting empty to block live incident-text submission.
-
-Run the synthetic local integration suite after applying the forward migration:
-
-```powershell
-npm.cmd run db:migrate -w server
-npm.cmd run db:test:ai -w server
-```
-
-## Similar incident search
-
-Agents and Admins can send `GET /api/workspaces/:workspaceId/incidents/:incidentId/ai/similar`
-with their session cookie and `X-ResolveIQ-Request: 1`. The search uses the local
-deterministic mock on the source title and description. A GET can populate its
-embedding cache. HEAD returns `405` and leaves the cache alone.
-
-Search ranks up to five matches from a bounded pool of eligible cached embeddings
-in the active workspace. `SIMILAR_INCIDENT_CANDIDATE_LIMIT` defaults to 100 and
-accepts integers from 5 to 250. Candidates are selected in incident ID order
-after filtering for the current model, input format, and text fingerprint. Exact
-cosine ranking on that pool can miss a better match outside it. An incident with
-no current embedding cannot appear, so a workspace with an empty cache returns
-an empty list. Searching from an incident makes its embedding available for
-future searches. The endpoint does not backfill the workspace.
-
-Each server process permits 12 requests per minute and one in-flight search per
-signed-in account across all workspaces, with at most four searches running in
-the process. Limits include requests denied after the rate check. A limit
-returns a generic `429`.
-
-The final transaction locks the source and revalidates the session under a shared row
-lock. It then reads active staff membership again and checks the source version
-and fingerprint before any cache write. The fresh membership read under those
-locks is the authorization point. A session revocation that commits before the
-session check is denied. The check does not guarantee against changes after the
-authorization transaction finishes. Its last query reads candidate summaries and
-matching embeddings together, so edits committed while the search waited for
-the locks are visible. Results reflect that query's snapshot. Cosine scoring
-runs after the transaction releases its locks.
-
-Run the synthetic regression suite against the guarded isolated database:
-
-```powershell
-npm.cmd run db:test:similar -w server
-```
-
-## Embedding backfill
-
-Sign in as a workspace Admin, select the workspace, and expand **Embedding
-backfill** below the workspace settings. Use reviewed synthetic or development
-incidents. Backfill uses the deterministic local mock and is independent of the
-AI triage provider setting.
-
-1. Opening the panel loads the workspace's open job or offers **Continue
-   remaining incidents** for its latest completed checkpoint with work left.
-   Choose **Start new sweep** when there is no saved backfill to resume.
-   **Refresh status** shows progress without advancing the job.
-2. Choose **Prepare review batch**. Read the displayed titles and descriptions,
-   then select only the incidents whose text you approve. Choose **Approve
-   selected text** or **Skip selected**. If the text changes, refresh the job,
-   prepare the batch again, and review the current text. Review tokens stay in
-   the open panel and are bound to the reviewed revision and your session.
-3. Choose **Process approved batch** to refresh the cache. Wait for any retry
-   delay to pass, refresh status, then choose **Retry due items**. Terminal
-   failures remain in the job summary. A new sweep can review those incidents
-   again.
-4. Repeat the review and processing steps as needed. Use **Continue remaining
-   incidents** if the job reaches its scan limit. If a stopped batch left a
-   finished scan open with no work remaining, use **Finish backfill**.
-
-Closing the panel, reloading the browser, or restarting the server leaves
-progress in place. Reopen the panel to recover it. A continuation starts at the
-saved cursor and keeps the original incident watermark. An open job takes
-precedence. The latest completed sweep supersedes older checkpoints, and
-cancelled or expired jobs are never returned as continuations. If a batch still holds a lease,
-wait for it to finish or expire, then refresh. To stop a job, choose **Cancel
-backfill** and confirm. Embeddings already saved remain available for search.
-
-The server inspects at most 20 incidents per planning request, reviews or
-processes up to 10 at a time, and scans up to 250 incidents per job. Backfill
-mutation requests are limited to six per minute per account and workspace in a
-server process. Wait before retrying if the panel reports a request limit.
-
-Run the mocked frontend suite from the repository root:
-
-```powershell
-npm.cmd run test:backfill -w client
-```
-
-The suite does not start a backend or connect to PostgreSQL.
+- This is a local-development portfolio project. Hosted deployment is **not configured or verified**. The client expects a same-origin `/api` endpoint, and the current API listener binds to loopback. Vercel, Render, and Neon readiness has not been established.
+- Mock triage demonstrates the review workflow. An optional Gemini text adapter exists with an explicit input approval gate. The demo neither needs nor enables it.
+- Mock similarity demonstrates caching and ranking. It does not provide production-grade semantic search or guarantee that the closest incident in the workspace will appear in the bounded candidate set.
+- SLA automation, notification delivery, and a knowledge base or RAG workflow are outside the current implementation.
