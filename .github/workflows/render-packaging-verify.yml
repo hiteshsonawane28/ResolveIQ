@@ -1,0 +1,92 @@
+name: Render packaging verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_ENV: production
+      HOST: '0.0.0.0'
+    steps:
+      - name: Check out selected commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22.22.1'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Check Blueprint and npm start without launching the API
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(node --version)" = v22.22.1
+          ruby -ryaml <<'RUBY'
+          blueprint = YAML.safe_load_file('render.yaml')
+          services = blueprint.fetch('services')
+          abort 'Expected exactly one service' unless services.size == 1
+          service = services.first
+          abort 'Expected a native Node web service at the repository root' unless
+            service.values_at('type', 'runtime', 'rootDir') == ['web', 'node', '.']
+          abort 'Unexpected Render build or start command' unless
+            service.values_at('buildCommand', 'startCommand') == [
+              'npm ci --include=dev && npm run db:generate -w server && npm run build -w server',
+              'npm start'
+            ]
+          expected_env = {
+            'NODE_VERSION' => '22.22.1',
+            'NODE_ENV' => 'production',
+            'HOST' => '0.0.0.0',
+            'SKIP_INSTALL_DEPS' => 'true'
+          }
+          variables = service.fetch('envVars')
+          actual_env = variables.to_h { |item| [item.fetch('key'), item.fetch('value')] }
+          abort 'Unexpected Render environment' unless actual_env == expected_env && variables.size == expected_env.size
+          RUBY
+          node <<'NODE'
+          const assert = require('node:assert/strict')
+          for (const [file, start] of [
+            ['./package.json', 'npm run start -w server'],
+            ['./server/package.json', 'node scripts/verify-runtime-build.mjs && node --env-file-if-exists=.env dist/index.js'],
+          ]) {
+            const { scripts } = require(file)
+            assert.equal(scripts.start, start)
+            assert.equal(scripts.prestart, undefined)
+            assert.equal(scripts.poststart, undefined)
+          }
+          NODE
+
+      - name: Run the Render build command
+        run: npm ci --include=dev && npm run db:generate -w server && npm run build -w server
+
+      - name: Verify compiled startup and URL checks with offline tests
+        run: |
+          node --check server/dist/index.js
+          node --check server/dist/db/runtime-url.js
+          (cd server && node scripts/verify-runtime-build.mjs)
+          node --experimental-strip-types --experimental-vm-modules --test server/scripts/test-runtime-url.mjs server/scripts/test-compiled-startup.mjs server/scripts/test-hosted-migrations.mjs
+
+      - name: Verify runtime files survive optional production pruning
+        run: |
+          npm prune --omit=dev --offline --ignore-scripts --no-audit --no-fund
+          npm ls --omit=dev -w server
+          (cd server && node scripts/verify-runtime-build.mjs)
+          node <<'NODE'
+          const assert = require('node:assert/strict')
+          const { readdirSync } = require('node:fs')
+          const { dirname } = require('node:path')
+          const generated = dirname(require.resolve('.prisma/client/default', {
+            paths: [dirname(require.resolve('@prisma/client', { paths: ['./server'] }))],
+          }))
+          assert(readdirSync(generated).some(name => /^(?:libquery_engine-.*\.so\.node|query-engine-.*)$/.test(name)))
+          NODE

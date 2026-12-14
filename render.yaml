@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: resolveiq-api
+    runtime: node
+    plan: free
+    region: singapore
+    rootDir: .
+    autoDeployTrigger: 'off'
+    buildCommand: npm ci --include=dev && npm run db:generate -w server && npm run build -w server
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: '22.22.1'
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: '0.0.0.0'
+      - key: SKIP_INSTALL_DEPS
+        value: 'true'

@@ -5,7 +5,9 @@ import { readTriageRuntime } from './ai/triage-runtime.ts'
 import type { AiTriageRuntime } from './ai/triage-runtime.ts'
 import { AiProviderError } from './ai/errors.ts'
 import { createShutdown, readListenOptions } from './server-lifecycle.ts'
+import { validateRuntimeDatabaseUrl } from './db/runtime-url.ts'
 
+validateRuntimeDatabaseUrl(process.env)
 const { host, port } = readListenOptions(process.env)
 
 let ai: AiTriageRuntime | null = null

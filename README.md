@@ -105,6 +105,21 @@ npm.cmd run build
 
 The listed tests use synthetic or mocked data and require no database or live AI key. The build creates a static frontend bundle and compiles the server. `npm.cmd start` starts the compiled API only. The guarded database integration scripts in [`server/package.json`](server/package.json) are separate from these checks and create and clean up synthetic fixtures on the dedicated isolated target.
 
+### Server startup modes
+
+For local use, leave `NODE_ENV` unset or set it to `development`.
+`test` is also accepted. Leave `RESOLVEIQ_HOSTED_RUNTIME` unset or set it to `0`
+for local use. `RESOLVEIQ_HOSTED_RUNTIME=1` enables hosted URL checks in any
+supported mode. `NODE_ENV=production` always enables those checks, including
+when the hosted flag is `0`. Values are case-sensitive.
+
+Run `npm run build -w server` before `npm start`. Startup verifies that the
+compiled entry point and runtime guard match the last server build before
+launching the API. Hosted runtime uses the pooled endpoint and restricted app
+role. The migration wrapper requires the matching direct endpoint and
+migration role. Both use the target pinned in
+[`server/config/hosted-db-target.json`](server/config/hosted-db-target.json).
+
 ## Development status and limitations
 
 - This is a local-development portfolio project. Hosted deployment is **not configured or verified**. The client expects a same-origin `/api` endpoint, and the current API listener binds to loopback. Vercel, Render, and Neon readiness has not been established.

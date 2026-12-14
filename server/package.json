@@ -4,8 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "node --env-file-if-exists=.env --watch --experimental-strip-types src/index.ts",
-    "build": "tsc",
-    "start": "node --env-file-if-exists=.env dist/index.js",
+    "build": "tsc && node scripts/verify-runtime-build.mjs --record",
+    "start": "node scripts/verify-runtime-build.mjs && node --env-file-if-exists=.env dist/index.js",
     "db:generate": "prisma generate",
     "db:migrate": "node scripts/migrate-isolated-db.mjs deploy",
     "db:status": "node scripts/migrate-isolated-db.mjs status",
