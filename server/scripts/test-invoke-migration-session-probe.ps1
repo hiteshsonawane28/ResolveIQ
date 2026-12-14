@@ -210,11 +210,12 @@ try {
         'server/scripts/migrate-hosted-db.mjs' = $mockHash
         'server/config/hosted-db-target.json' = $mockHash
     }
-    @{ nodeVersion = 'v22.22.1'; nodeSha256 = $mockHash; files = $files } |
-        ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'probe-trust.json')
+    $fixtureManifest = @{ nodeVersion = 'v22.24.0'; nodeSha256 = $mockHash; files = $files }
+    $fixtureManifestPath = Join-Path $root 'probe-trust.json'
+    $fixtureManifest | ConvertTo-Json | Set-Content -LiteralPath $fixtureManifestPath
     $trust = @{
         Anchor = $temp; Launcher = $launcher; Protect = { param($Path, $Anchor) }
-        FileHash = { param($Path) $mockHash }; Version = { param($Path) '22.22.1' }
+        FileHash = { param($Path) $mockHash }; Version = { param($Path) '22.24.0' }
     }
     Test-Offline 'substituted PATH executable cannot select the executable' {
         $savedPath = $env:PATH
@@ -228,13 +229,31 @@ try {
         $bad = $trust.Clone(); $bad.Launcher = Join-Path $temp 'elsewhere.ps1'
         Assert-Failure { Assert-ProbeBundle @bad } 'path not approved'
     }
-    Test-Offline 'rejects wrong executable hash' {
+    Test-Offline 'correct executable version with wrong hash cannot reach the prompt' {
         $bad = $trust.Clone(); $bad.FileHash = { 'b' * 64 }
         Assert-Failure { Assert-ProbeBundle @bad } 'integrity or version rejected'
+        $script:promptCalls = 0
+        $result = Invoke-ProbeSession -StartWorker {
+            $null = Assert-ProbeBundle @bad
+            Start-SyntheticWorker 'success'
+        } -Prompt ${function:Get-SyntheticInput}
+        Assert-Condition ($script:promptCalls -eq 0 -and $result.error -eq 'probe failed or cancelled')
     }
-    Test-Offline 'rejects wrong executable version' {
-        $bad = $trust.Clone(); $bad.Version = { '22.22.0' }
-        Assert-Failure { Assert-ProbeBundle @bad } 'integrity or version rejected'
+    foreach ($version in @('22.22.1', '22.24.1')) {
+        Test-Offline "rejects executable ProductVersion $version" {
+            $bad = $trust.Clone(); $bad.Version = { $version }
+            Assert-Failure { Assert-ProbeBundle @bad } 'integrity or version rejected'
+        }
+        Test-Offline "rejects manifest Node version v$version" {
+            try {
+                $fixtureManifest.nodeVersion = "v$version"
+                $fixtureManifest | ConvertTo-Json | Set-Content -LiteralPath $fixtureManifestPath
+                Assert-Failure { Assert-ProbeBundle @trust } 'Independently provisioned Node trust is required'
+            } finally {
+                $fixtureManifest.nodeVersion = 'v22.24.0'
+                $fixtureManifest | ConvertTo-Json | Set-Content -LiteralPath $fixtureManifestPath
+            }
+        }
     }
     Test-Offline 'rejects a permission failure before opening input' {
         $bad = $trust.Clone()

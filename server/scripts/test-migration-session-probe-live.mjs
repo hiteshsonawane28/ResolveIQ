@@ -7,7 +7,9 @@ import { join } from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { runFixedProbeWorker, validateProbeInvocation, verifyProbeArtifacts } from './migration-session-probe-live.mjs'
+import {
+  prepareProbeReadiness, runFixedProbeWorker, validateProbeInvocation, verifyProbeArtifacts,
+} from './migration-session-probe-live.mjs'
 import { prepareProbeEnvironment, superviseProbeWorker } from './migration-session-probe.mjs'
 import { metadata, mockClientLoader, mockConfig, mockSecret, mockUrl } from './fixtures/migration-session-probe-worker.mjs'
 
@@ -205,6 +207,28 @@ test('artifact replacement at the pre-load recheck prevents import', async t => 
   })
   assert.deepEqual(await f.result, { error: 'initialization failed' })
   assert.deepEqual(f.calls, [])
+})
+
+test('the exact v22.24.0 runtime reaches readiness after preflight', () => {
+  const calls = []
+  prepareProbeReadiness('v22.24.0', () => {
+    calls.push('preflight')
+    return 'v22.24.0'
+  }, () => calls.push('ready'))
+  assert.deepEqual(calls, ['preflight', 'ready'])
+})
+
+for (const version of ['v22.22.1', 'v22.24.1']) {
+  test('rejects runtime ' + version + ' before preflight or readiness', () => {
+    assert.throws(() => prepareProbeReadiness(version,
+      () => assert.fail('preflight invoked'), () => assert.fail('readiness signaled')),
+    /Probe host or input rejected/)
+  })
+}
+
+test('rejects a manifest/runtime version mismatch before readiness', () => {
+  assert.throws(() => prepareProbeReadiness('v22.24.0', () => 'v22.22.1',
+    () => assert.fail('readiness signaled')), /Probe executable rejected/)
 })
 
 test('startup flags and script arguments are rejected', () => {

@@ -48,12 +48,12 @@ function Assert-ProbeBundle {
     $manifestPath = Join-Path $root 'probe-trust.json'
     & $Protect $manifestPath $Anchor
     $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json -AsHashtable
-    if ($manifest.nodeVersion -cne 'v22.22.1' -or $manifest.nodeSha256 -cnotmatch '^[0-9a-f]{64}$') {
+    if ($manifest.nodeVersion -cne 'v22.24.0' -or $manifest.nodeSha256 -cnotmatch '^[0-9a-f]{64}$') {
         throw 'Independently provisioned Node trust is required.'
     }
     $node = Join-Path $root 'node.exe'
     & $Protect $node $Anchor
-    if ((& $FileHash $node) -ine $manifest.nodeSha256 -or (& $Version $node) -cne '22.22.1') {
+    if ((& $FileHash $node) -ine $manifest.nodeSha256 -or (& $Version $node) -cne '22.24.0') {
         throw 'Probe executable integrity or version rejected.'
     }
 

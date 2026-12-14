@@ -167,10 +167,16 @@ export function validateProbeInvocation(args, execArgs) {
   if (args.length || execArgs.length) throw new Error('Probe invocation rejected.')
 }
 
+export function prepareProbeReadiness(runtimeVersion, preflight, reportReady) {
+  if (runtimeVersion !== 'v22.24.0') throw new Error('Probe host or input rejected.')
+  if (preflight() !== runtimeVersion) throw new Error('Probe executable rejected.')
+  reportReady()
+}
+
 function preflight(args) {
   validateProbeInvocation(args, process.execArgv)
   if (
-      process.platform !== 'win32' || process.arch !== 'x64' || process.version !== 'v22.22.1' ||
+      process.platform !== 'win32' || process.arch !== 'x64' ||
       !(process.stdin instanceof Socket) || process.stdin.isTTY || process.stdin.remoteAddress !== undefined ||
       realpathSync(process.cwd()).toLowerCase() !== realpathSync(fileURLToPath(serverDirectory)).toLowerCase() ||
       Object.keys(process.env).some(key => key.toUpperCase() !== 'SYSTEMROOT')) {
@@ -181,20 +187,21 @@ function preflight(args) {
   // A source checkout without the operator-provisioned manifest is never live-capable.
   const manifest = JSON.parse(readFileSync(join(checkout, 'probe-trust.json'), 'utf8'))
   const executable = realpathSync(process.execPath)
-  if (manifest.nodeVersion !== process.version ||
-      executable.toLowerCase() !== join(realpathSync(checkout), 'node.exe').toLowerCase() ||
+  if (executable.toLowerCase() !== join(realpathSync(checkout), 'node.exe').toLowerCase() ||
       !/^[a-f0-9]{64}$/.test(manifest.nodeSha256) ||
       createHash('sha256').update(readFileSync(executable)).digest('hex') !== manifest.nodeSha256) {
     throw new Error('Probe executable rejected.')
   }
   verifyLocalConfiguration(args)
   verifyProbeArtifacts()
+  return manifest.nodeVersion
 }
 
 async function main() {
   const args = process.argv.slice(2)
-  preflight(args)
-  process.stdout.write('RIQ-PROBE-READY-1\n')
+  prepareProbeReadiness(process.version, () => preflight(args), () => {
+    process.stdout.write('RIQ-PROBE-READY-1\n')
+  })
   const inputDeadline = setTimeout(() => process.stdin.destroy(), 90_000)
   try {
     const result = await runFixedProbeWorker({
