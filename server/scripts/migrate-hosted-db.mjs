@@ -63,9 +63,9 @@ export function validateHostedMigration(env) {
 
 const server = new URL('../', import.meta.url)
 
-function hasLocalConfig() {
+export function hasLocalConfig(serverDirectory = server) {
   // Prisma also resolves prisma.config/index.* from an extensionless config directory.
-  return [new URL('../../', import.meta.url), server, new URL('prisma/', server)]
+  return [new URL('../', serverDirectory), serverDirectory, new URL('prisma/', serverDirectory)]
     .some(directory => readdirSync(directory)
       .some(name => /^(?:\.env$|\.config$|prisma\.config(?:\.|$))/i.test(name)))
 }
