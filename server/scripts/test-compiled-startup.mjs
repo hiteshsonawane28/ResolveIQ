@@ -46,7 +46,11 @@ async function evaluateStartup(env, calls) {
         validator.namespace.validateRuntimeDatabaseUrl(options)
       },
     },
-    '@prisma/client': { PrismaClient: class { constructor() { calls.push('prisma') } } },
+    '@prisma/client': { PrismaClient: class {
+      constructor(options) {
+        calls.push(options?.datasourceUrl ?? 'prisma')
+      }
+    } },
     'node:http': { createServer: () => ({ on() {}, listen() { calls.push('listen') } }) },
     './app.js': { createApp() {} },
     './ai/triage-runtime.js': { readTriageRuntime: () => null },
@@ -65,7 +69,8 @@ test('compiled production startup validates before initializing Prisma and liste
   checkRuntimeBuild()
   const calls = []
   await evaluateStartup({ NODE_ENV: 'production', DATABASE_URL: approvedUrl }, calls)
-  assert.deepEqual(calls, ['validate', 'prisma', 'listen'])
+  assert.deepEqual(calls, ['validate', 'prisma',
+    approvedUrl + '&connection_limit=1&connect_timeout=2&pool_timeout=1&socket_timeout=2', 'listen'])
 })
 
 test('compiled production startup rejects an invalid URL before initializing Prisma or listening', async () => {

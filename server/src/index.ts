@@ -19,9 +19,22 @@ try {
 }
 
 const db = new PrismaClient()
-const app = createApp(db, process.env.JWT_SECRET ?? '', process.env.NODE_ENV === 'production', ai)
+// Only derive a probe connection from a URL that passed the hosted target guard.
+let readinessDb = db
+if (process.env.NODE_ENV === 'production' || process.env.RESOLVEIQ_HOSTED_RUNTIME === '1') {
+  const probeUrl = new URL(process.env.DATABASE_URL!)
+  probeUrl.searchParams.set('connection_limit', '1')
+  probeUrl.searchParams.set('connect_timeout', '2')
+  probeUrl.searchParams.set('pool_timeout', '1')
+  probeUrl.searchParams.set('socket_timeout', '2')
+  readinessDb = new PrismaClient({ datasourceUrl: probeUrl.href })
+}
+const app = createApp(db, process.env.JWT_SECRET ?? '', process.env.NODE_ENV === 'production', ai,
+  undefined, undefined, readinessDb)
 const server = createServer(app)
-const shutdown = createShutdown(server, () => db.$disconnect())
+const shutdown = createShutdown(server, async () => {
+  await Promise.all([...new Set([db, readinessDb])].map(client => client.$disconnect()))
+})
 process.on('SIGTERM', () => shutdown())
 process.on('SIGINT', () => shutdown())
 server.on('error', (error: NodeJS.ErrnoException) => {

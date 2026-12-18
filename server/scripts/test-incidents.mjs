@@ -72,6 +72,44 @@ try {
   await expect(401, aIncidents)
   await expect(400, aIncidents, reporter, 'POST', { title: 'Invalid', description: 'Invalid', organizationId: workspaces[1] })
   await expect(400, aIncidents, reporter, 'POST', { title: '', description: 'Invalid' })
+  async function login(user) {
+    const result = await expect(200, '/auth/login', null, 'POST', { email: user.email, password })
+    assert.equal(result.data.user.id, user.id)
+    user.cookie = result.cookie
+  }
+  // Inject a slow statement inside the production readiness transaction.
+  let cancellation
+  let delayNext = true
+  const probeDb = {
+    $transaction: (work, options) => db.$transaction(tx => work({
+      $executeRaw: tx.$executeRaw.bind(tx),
+      async $queryRaw(...args) {
+        if (delayNext) {
+          delayNext = false
+          try {
+            await tx.$queryRaw`SELECT 1 FROM pg_sleep(5)`
+          } catch (error) {
+            cancellation = error.meta?.code
+            throw error
+          }
+        }
+        return tx.$queryRaw(...args)
+      },
+    }), options),
+  }
+  const probeServer = createApp(probeDb, randomBytes(32).toString('hex'), false).listen(0, '127.0.0.1')
+  try {
+    await once(probeServer, 'listening')
+    const url = 'http://127.0.0.1:' + probeServer.address().port + '/api/ready'
+    assert.equal((await fetch(url)).status, 503)
+    assert.equal(cancellation, '57014')
+    assert.equal((await fetch(url)).status, 200)
+    console.log('PASS: PostgreSQL cancelled the slow readiness statement and the next probe recovered.')
+  } finally {
+    await new Promise(resolve => probeServer.close(resolve))
+  }
+  await expect(200, '/ready')
+  await login(reporter)
   const own = await incident(aIncidents, reporter, 'VPN unavailable')
   const second = await incident(aIncidents, other, 'Laptop rebooting')
   const foreignIncident = await incident(bIncidents, foreign, 'Separate workspace')
@@ -82,13 +120,23 @@ try {
   const ownPath = aIncidents + '/' + own.id
   const otherPath = aIncidents + '/' + second.id
   assert.deepEqual((await expect(200, aIncidents, reporter)).data.incidents.map(row => row.id), [own.id])
-  assert.equal((await expect(200, aIncidents, agent)).data.incidents.length, 2)
+  await login(agent)
+  const agentList = (await expect(200, aIncidents, agent)).data.incidents
+  assert.equal(agentList.length, 2)
+  assert.ok(agentList.some(row => row.id === own.id))
   for (const suffix of ['', '/comments', '/events']) {
     await expect(404, otherPath + suffix, reporter)
     await expect(404, ownPath + suffix, foreign)
     await expect(404, aIncidents + '/' + foreignIncident.id + suffix, admin)
   }
   await expect(404, bIncidents, agent)
+  await expect(404, ownPath, foreign, 'PATCH', { version: 1, status: 'ACKNOWLEDGED' })
+  await expect(404, ownPath + '/comments', foreign, 'POST', { body: 'Cross-workspace reply' })
+  const unchanged = (await expect(200, ownPath, reporter)).data.incident
+  assert.equal(unchanged.status, 'OPEN')
+  assert.equal(unchanged.version, 1)
+  assert.deepEqual((await expect(200, ownPath + '/comments', reporter)).data.comments, [])
+  assert.deepEqual((await expect(200, ownPath + '/events', reporter)).data.events.map(event => event.type), ['CREATED'])
   const unassigned = aIncidents + '?queue=unassigned-active'
   const mine = aIncidents + '?queue=my-active'
   const ids = async (path, actor) => (await expect(200, path, actor)).data.incidents.map(row => row.id)
@@ -192,7 +240,12 @@ try {
   await expect(400, ownPath, agent, 'PATCH', { version: 4, status: 'RESOLVED' })
   await expect(200, ownPath, agent, 'PATCH', { version: 4, status: 'RESOLVED', resolution: 'Restored service' })
   assert.deepEqual(await ids(mine, agent), [])
-  assert.equal((await expect(200, ownPath, reporter)).data.incident.resolution, 'Restored service')
+  const refreshed = (await expect(200, ownPath, reporter)).data.incident
+  assert.equal(refreshed.status, 'RESOLVED')
+  assert.equal(refreshed.resolution, 'Restored service')
+  const history = (await expect(200, ownPath + '/events', reporter)).data.events
+  assert.equal(history.filter(event => event.type === 'STATUS_CHANGED').length, 3)
+  assert.ok(!history.some(event => event.type === 'INTERNAL_NOTE_ADDED'))
   await expect(200, ownPath, admin, 'PATCH', { version: 5, status: 'CLOSED' })
   assert.deepEqual(await ids(mine, agent), [])
   await expect(400, ownPath, agent, 'PATCH', { version: 6, status: 'IN_PROGRESS' })

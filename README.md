@@ -84,11 +84,37 @@ npm.cmd run dev
 
 Open [http://127.0.0.1:5173](http://127.0.0.1:5173). **API connection: Connected** indicates that Express is responding to the health request. To verify that the full local setup works, register an account, create a workspace, and submit a synthetic incident.
 
+## Rehearse the incident workflow
+
+Use synthetic accounts and incident text only. The Admin creates workspace A and adds registered Reporter and Agent accounts. Give a fourth account access only to workspace B. Use separate browser profiles for the two active roles.
+
+1. Sign in as Reporter in A. Create “VPN unavailable” with a synthetic description. Record its incident number and copy its detail link. Reload and verify it appears in the list.
+2. Sign in as Agent in A. Find that number, assign it to yourself, acknowledge it and save. Add one public reply and one internal note.
+3. With mock triage enabled, generate a category or priority draft. Review it and accept or reject it. Verify that the suggestion did not resolve the incident.
+4. Save In progress, then save Resolved with the summary “Restored service”.
+5. As Reporter, select **Refresh incident**. Check the status, summary, public reply and status history. The internal note must remain private.
+6. Open the copied link as the B-only user. Check that no A data or edit controls appear. Use the incident integration suite below to verify server-side read and write denial.
+
+### Guarded PostgreSQL suites
+
+Run these from the root one at a time after the isolated target passes the checks above. Stop on any failure. These commands create and remove synthetic data. Never substitute a hosted URL.
+
+```powershell
+npm.cmd run db:test:incidents -w server
+npm.cmd run db:test:auth -w server
+npm.cmd run db:test -w server
+node --experimental-strip-types server/scripts/test-dashboard-api.mjs
+npm.cmd run db:test:ai -w server
+npm.cmd run db:test:similar -w server
+node --experimental-strip-types server/scripts/test-incident-embeddings.mjs
+npm.cmd run db:test:backfill -w server
+```
+
 ## Try the mock demo
 
 1. Create a workspace and use a separate registered account as a Reporter. Add it from the workspace Admin account, then submit an incident as the Reporter.
 2. Open the incident as an Agent or Admin. Assign it, add an internal note, and generate category and priority suggestions. Accept or reject a suggestion and inspect the activity history.
-3. Open **Workspace overview** and try the staff queue presets. Resolve the incident with a reporter-visible summary, then check the Reporter view.
+3. Open **Workspace overview** and try the staff queue presets. Resolve the incident with a reporter-visible summary. As the Reporter, open the incident and select **Refresh incident** to see the new status, resolution, and public activity.
 4. To demonstrate similar search, create several synthetic incidents with related titles and descriptions. An Admin can prepare, review, approve, and process an embedding batch. A cold cache can return no matches even when incidents exist.
 
 ## Development checks
@@ -120,9 +146,27 @@ role. The migration wrapper requires the matching direct endpoint and
 migration role. Both use the target pinned in
 [`server/config/hosted-db-target.json`](server/config/hosted-db-target.json).
 
+## Hosted MVP preparation
+
+Use an approved clean revision with no local credentials. The steps below still require a hosted rehearsal.
+
+1. Verify the existing Neon target against [the pinned target](server/config/hosted-db-target.json), pending migration SQL, privileges, and a usable recovery point. Obtain explicit authorization before changing hosted data or roles. Keep the migration role out of both hosts.
+2. Only in an approved migration environment without local .env or Prisma overrides, set `RESOLVEIQ_HOSTED_MIGRATION=1`, `RESOLVEIQ_HOSTED_DB_HOST` and `RESOLVEIQ_HOSTED_DB_NAME` to the pinned direct host and database, and supply `DIRECT_URL` privately for `resolveiq_migrate` with `sslmode=require&sslaccept=strict`. Run `node server/scripts/migrate-hosted-db.mjs status`. After target and change approval, use `node server/scripts/migrate-hosted-db.mjs deploy` and repeat status. A failed status alone does not establish pending migrations.
+3. Use [render.yaml](render.yaml) for the API. Set the private `DATABASE_URL` to the approved pooled host with `resolveiq_app`, URL-encoded password and the same strict TLS options. Keep a stable private `JWT_SECRET` of at least 32 random bytes. The Blueprint requests a generated value on creation. Check existing services separately. Keep production mode, Render's assigned port and `AI_PROVIDER=mock`. Automatic deployment is off. No migration runs on startup.
+4. Use the repository root on Vercel with [vercel.ts](vercel.ts). Set `RESOLVEIQ_RENDER_HOST` to your verified service hostname only, without scheme, port or path. Restrict production settings to the approved deployment. Never put database or signing secrets on Vercel. The build serves client/dist and rewrites /api/* to the HTTPS backend. Rebuild after host changes.
+5. Through the frontend origin verify `/api/health` for liveness and `/api/ready` for runtime database connectivity, role and basic table access. Readiness does not certify RLS or migration completeness. Verify login sets a host-only Secure, HttpOnly, SameSite=Strict cookie scoped to /api, then verify /api/auth/me, logout and revoked access. Keep mutations on the same origin with the required request header. Check proxy caching, rate limiting and the demo flow before sharing the link.
+
+### Public deployment gates
+
+Keep public access blocked until the deployed proxy chain is verified. Express currently uses the socket peer for the shared registration and login limit (25 attempts per 15 minutes). Behind a proxy this can group unrelated users. The local spoofing test intentionally triggers the unexpected X-Forwarded-For warning.
+
+In an authorized restricted staging environment, compare the socket peer and sanitized forwarding chain for two independent client networks through Vercel and directly through Render. Check forged forwarding headers on both paths. Verify which hops overwrite or append headers and how the origin rejects unauthorized direct traffic. Only then configure trust for verified proxies and retest that one client's exhausted budget neither blocks the other nor resets on spoofed headers. Avoid blanket trust and unverified hop counts.
+
+Hosted readiness derives a separate one-connection pool from the validated runtime URL. Reserve one extra database connection per API instance. The application supplies the probe timeouts internally. Keep the original URL guard intact. Each probe uses a 700 ms transaction acquisition limit, 1800 ms transaction timeout and a transaction-local 1000 ms PostgreSQL statement timeout. The hosted connection and socket timeouts are two seconds each, with a one-second pool wait. The HTTP decision expires after three seconds. Concurrent checks share it and at most two operations may remain outstanding. If both stall, readiness stays unavailable until one drains. Verify outage and recovery on the hosted pooler before sharing the demo.
+
 ## Development status and limitations
 
-- This is a local-development portfolio project. Hosted deployment is **not configured or verified**. The client expects a same-origin `/api` endpoint, and the current API listener binds to loopback. Vercel, Render, and Neon readiness has not been established.
+- The client expects a same-origin `/api` endpoint. The API binds to loopback by default. The repository includes an API-only [Render Blueprint](render.yaml) that configures a hosted bind address. Hosted frontend routing and a deployed end-to-end smoke test remain unverified.
 - Mock triage demonstrates the review workflow. An optional Gemini text adapter exists with an explicit input approval gate. The demo neither needs nor enables it.
 - Mock similarity demonstrates caching and ranking. It does not provide production-grade semantic search or guarantee that the closest incident in the workspace will appear in the bounded candidate set.
 - SLA automation, notification delivery, and a knowledge base or RAG workflow are outside the current implementation.

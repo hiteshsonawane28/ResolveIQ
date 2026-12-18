@@ -16,8 +16,11 @@ import { workspaceRoutes } from './workspaces.ts'
 export function createApp(
   db: PrismaClient, secret: string, secureCookies: boolean, ai: AiTriageRuntime | null = null,
   similarSearch?: SimilarSearchOptions, embeddingBackfill?: EmbeddingBackfillOptions,
+  readinessDb: PrismaClient = db,
 ) {
   const app = express()
+  // No forwarding chain is trusted until both ingress paths are verified.
+  app.set('trust proxy', false)
   app.disable('x-powered-by')
   app.get('/api/health', (_request, response) => {
     response.json({ service: 'resolveiq-api', status: 'ok' })
@@ -30,6 +33,48 @@ export function createApp(
       throw new HttpError(403, 'This request must come from ResolveIQ.')
     }
     next()
+  })
+  // Share one HTTP decision. Allow one replacement while a timed-out operation drains.
+  let pendingProbe: Promise<boolean> | undefined
+  let outstanding = 0
+  async function checkDatabase() {
+    if (outstanding >= 2) return false
+    outstanding++
+    try {
+      return await readinessDb.$transaction(async tx => {
+        await tx.$executeRaw`SET LOCAL statement_timeout = '1000ms'`
+        const rows = await tx.$queryRaw<{ ready: boolean }[]>`
+          SELECT current_user = 'resolveiq_app'
+            AND has_table_privilege('public.incidents', 'SELECT')
+            AND has_table_privilege('public.sessions', 'SELECT') AS ready
+        `
+        return rows[0]?.ready === true
+      }, { maxWait: 700, timeout: 1800 })
+    } catch {
+      return false
+    } finally {
+      outstanding--
+    }
+  }
+
+  function probe() {
+    const deadline = performance.now() + 3000
+    let timer: NodeJS.Timeout
+    const timeout = new Promise<boolean>(resolve => {
+      timer = setTimeout(() => resolve(false), 3000)
+    })
+    return Promise.race([checkDatabase(), timeout])
+      .then(ready => ready && performance.now() < deadline)
+      .finally(() => {
+        clearTimeout(timer)
+        pendingProbe = undefined
+      })
+  }
+
+  app.get('/api/ready', async (_request, response) => {
+    pendingProbe ??= probe()
+    const ready = await pendingProbe
+    response.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'unavailable' })
   })
   app.use('/api', express.json({ limit: '16kb' }))
   const auth = createAuth(db, secret, secureCookies)

@@ -18,7 +18,7 @@ const incident = { id: 'fixture', title: 'Loaded incident', description: 'Loaded
 
 // Drive the real component handlers and inspect their JSX after state updates.
 // Browser focus, event dispatch, and React effect scheduling are covered by the Chrome fixture.
-function detail(t, path, activeRoute) {
+function detail(t, path, activeRoute, role = 'AGENT') {
   const cells = [], cleanup = [], effects = [], expirations = [], pending = []
   let first = true, index = 0
   const hooks = {
@@ -42,13 +42,13 @@ function detail(t, path, activeRoute) {
   const module = { exports: {} }
   load(name => name === 'react' ? hooks : require(name), module, module.exports)
   const session = { generation: 1, signal: new AbortController().signal }
-  const route = { hash: path }
+  const route = { hash: path.replace('/workspaces/', '#workspace/') }
   const fetch = (url, options) => new Promise((resolve, reject) => pending.push({
     url, options, reply: (data, status = 200) => resolve(Response.json(data, { status })), reject,
   }))
   function paint() {
     index = 0
-    const tree = module.exports.IncidentDetail({ path, back: '#list', role: 'AGENT',
+    const tree = module.exports.IncidentDetail({ path, back: '#list', role,
       assignees: [], route, session, onSessionExpired: (...args) => expirations.push(args) })
     first = false
     const nodes = []
@@ -68,17 +68,19 @@ function detail(t, path, activeRoute) {
   }
   async function open() {
     t.mock.method(globalThis, 'fetch', fetch)
-    activeRoute.hash = path
+    activeRoute.hash = route.hash
     paint()
     for (const effect of effects) cleanup.push(effect())
     replyToLoad()
     await settled()
-    assert.match(paint().text, /Loaded incident.*Internal note body.*Incident created/)
+    assert.match(paint().text, role === 'REPORTER'
+      ? /Loaded incident.*No messages yet.*Incident created/
+      : /Loaded incident.*Internal note body.*Incident created/)
   }
   function replyToLoad() {
     const [record, comments, events] = pending.slice(-3)
     record.reply({ incident })
-    comments.reply({ comments: [{ id: 'private', body: 'Internal note body', visibility: 'INTERNAL',
+    comments.reply({ comments: role === 'REPORTER' ? [] : [{ id: 'private', body: 'Internal note body', visibility: 'INTERNAL',
       createdAt: '2026-12-01T00:00:00Z' }], nextCursor: 'older-comments' })
     events.reply({ events: [{ id: 'created', type: 'CREATED', details: {} }], nextCursor: 'older-events' })
   }
@@ -99,6 +101,44 @@ const location = t => {
   t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous })
   return active
 }
+
+test('a reporter can refresh status and public history, and loses the view after workspace denial', async t => {
+  const path = '/workspaces/workspace-a/incidents/fixture'
+  const view = detail(t, path, location(t), 'REPORTER')
+  try {
+    await view.open()
+    const refresh = () => view.paint().button('Refresh incident').props.onClick()
+    refresh()
+    assert.match(view.paint().text, /Refreshing incident/)
+    assert.equal(view.paint().button('Refresh incident').props.disabled, true)
+    const [record, comments, events] = view.pending.slice(-3)
+    assert.deepEqual([record.url, comments.url, events.url], [
+      '/api/workspaces/workspace-a/incidents/fixture',
+      '/api/workspaces/workspace-a/incidents/fixture/comments',
+      '/api/workspaces/workspace-a/incidents/fixture/events',
+    ])
+    record.reply({ incident: { ...incident, status: 'RESOLVED', resolution: 'Restored access', version: 3 } })
+    comments.reply({ comments: [], nextCursor: null })
+    events.reply({ events: [{ id: 'resolved', type: 'STATUS_CHANGED',
+      details: { from: 'IN_PROGRESS', to: 'RESOLVED' } }], nextCursor: null })
+    await settled()
+    assert.match(view.paint().text, /Resolved.*Incident refreshed.*Restored access.*Status changed/)
+    assert.doesNotMatch(view.paint().text, /Manage incident|Internal note body/)
+
+    refresh()
+    const [denied, oldComments, oldEvents] = view.pending.slice(-3)
+    denied.reply({ error: 'Private diagnostic' }, 404)
+    await settled()
+    oldComments.reply({ comments: [{ id: 'late', body: 'Late private response' }], nextCursor: null })
+    oldEvents.reply({ events: [{ id: 'late', type: 'LATE_EVENT', details: {} }], nextCursor: null })
+    await settled()
+    assert.match(view.paint().text, /Access to this incident is unavailable/)
+    assert.doesNotMatch(view.paint().text, /Loaded incident|Restored access|Status changed|Late private response|Private diagnostic/)
+    assert.equal(view.paint().button('Refresh incident'), undefined)
+  } finally {
+    view.close()
+  }
+})
 
 for (const status of [403, 404]) {
   test(`current ${status} clears incident content, internal notes, history and privileged controls`, async t => {

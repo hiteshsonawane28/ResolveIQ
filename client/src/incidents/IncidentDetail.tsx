@@ -43,6 +43,7 @@ export function IncidentDetail({ path, back, role, assignees, route, session, on
   const [error, setError] = useState('')
   const [conflict, setConflict] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [refreshed, setRefreshed] = useState(false)
 
   function assigneeName(id: string | null | undefined) {
     if (!id) return 'Unassigned'
@@ -60,15 +61,16 @@ export function IncidentDetail({ path, back, role, assignees, route, session, on
     } else setError(error instanceof Error ? error.message : 'Could not complete the request.')
   }
 
-  function reloadIncident() {
+  function reloadIncident(announceRefresh = false) {
     void requests.run('detail', request => loadIncident(request, path, (record, timeline) => {
       setIncident(record)
       setStatus(record.status)
       setActivity(timeline)
       setConflict(false)
       setError('')
+      setRefreshed(announceRefresh)
     }), {
-      start() { setLoading(true); setBusy(false) },
+      start() { setLoading(true); setBusy(false); setRefreshed(false) },
       error: report,
       finish: () => setLoading(false),
     })
@@ -82,7 +84,7 @@ export function IncidentDetail({ path, back, role, assignees, route, session, on
   function act(work: (request: RequestTicket) => Promise<void>) {
     if (loading) return
     void requests.run('detail', work, {
-      start() { setError(''); setBusy(true) },
+      start() { setError(''); setBusy(true); setRefreshed(false) },
       error: report,
       finish: () => setBusy(false),
     })
@@ -140,12 +142,16 @@ export function IncidentDetail({ path, back, role, assignees, route, session, on
   return <section className="panel incident-desk">
     <a href={back}>Back to incidents</a>
     {error && <p role="alert" className="notice">{error} {(conflict || !incident) &&
-      <button disabled={busy || loading} onClick={reloadIncident}>Reload incident</button>}</p>}
+      <button disabled={busy || loading} onClick={() => reloadIncident()}>Reload incident</button>}</p>}
     {!incident && !error && <p role="status">Loading incident…</p>}
     {incident && <>
       <p className="incident-number">{incident.number}</p>
       <h2>{incident.title}</h2>
       <p className="muted">{labels[incident.status]} · {incident.priority} · {labels[incident.category]}</p>
+      {!staff && <>
+        <button type="button" disabled={busy || loading} onClick={() => reloadIncident(true)}>Refresh incident</button>
+        {(loading || refreshed) && <p role="status">{loading ? 'Refreshing incident…' : 'Incident refreshed.'}</p>}
+      </>}
       <p className="incident-text">{incident.description}</p>
       {incident.resolution && <><h3>Resolution</h3><p className="incident-text">{incident.resolution}</p></>}
       {staff && <form key={incident.version} onSubmit={event => void save(event)}>
@@ -197,6 +203,7 @@ export function IncidentDetail({ path, back, role, assignees, route, session, on
               <button className="primary">Post message</button>
             </fieldset>
           </form>
+          {!activity.comments.length && <p className="muted">No messages yet.</p>}
           <ul className="incident-list">{activity.comments.map(item => <li key={item.id}>
             <small>{item.visibility === 'INTERNAL' ? 'Internal note · ' : ''}{when(item.createdAt)}</small>
             <p className="incident-text">{item.body}</p>

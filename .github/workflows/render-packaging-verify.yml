@@ -43,15 +43,19 @@ jobs:
               'npm ci --include=dev && npm run db:generate -w server && npm run build -w server',
               'npm start'
             ]
+          abort 'Unexpected readiness path' unless service.fetch('healthCheckPath') == '/api/ready'
           expected_env = {
+            'AI_PROVIDER' => 'mock',
             'NODE_VERSION' => '22.22.1',
             'NODE_ENV' => 'production',
             'HOST' => '0.0.0.0',
             'SKIP_INSTALL_DEPS' => 'true'
           }
           variables = service.fetch('envVars')
-          actual_env = variables.to_h { |item| [item.fetch('key'), item.fetch('value')] }
-          abort 'Unexpected Render environment' unless actual_env == expected_env && variables.size == expected_env.size
+          expected_entries = expected_env.map { |key, value| { 'key' => key, 'value' => value } }
+          expected_entries << { 'key' => 'DATABASE_URL', 'sync' => false }
+          expected_entries << { 'key' => 'JWT_SECRET', 'generateValue' => true }
+          abort 'Unexpected Render environment' unless variables.size == expected_entries.size && (expected_entries - variables).empty?
           RUBY
           node <<'NODE'
           const assert = require('node:assert/strict')

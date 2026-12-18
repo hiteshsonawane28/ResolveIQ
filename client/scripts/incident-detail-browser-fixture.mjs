@@ -96,9 +96,9 @@ export async function verifyIncidentDetailDenials(t, { evaluate, waitFor, switch
     await evaluate(`${button('Save changes')}.click()`)
     await waitFor('!!window.finishDetail')
     await finish(409)
-    await waitFor(`!!${button('Reload incident')} && ${button('Save changes')}.disabled && ${note}`)
+    await waitFor(`!!${button('Reload incident')} && ${button('Save changes')}.matches(":disabled") && ${note}`)
     await evaluate(`${button('Reload incident')}.click()`)
-    await waitFor(`!${alert} && !${button('Save changes')}.disabled && ${note}`)
+    await waitFor(`!${alert} && !${button('Save changes')}.matches(":disabled") && ${note}`)
     await back()
   })
   await t.test('incident detail 401 still expires the active session', async () => {
