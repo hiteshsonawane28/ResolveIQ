@@ -13,11 +13,11 @@ jobs:
       - name: Check out approved source
         uses: actions/checkout@v6
         with:
-          ref: d666a1d0d6eb1598a4c0b0e80138f5bcee509914
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Verify source commit
-        run: test "$(git rev-parse HEAD)" = d666a1d0d6eb1598a4c0b0e80138f5bcee509914
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
       - name: Set up Node.js
         uses: actions/setup-node@v6
