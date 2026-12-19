@@ -8,6 +8,7 @@ import { createAiProvider } from './provider.ts'
 export type AiTriageRuntime = Readonly<{
   provider: AiProvider
   model: string
+  requiresSummary?: boolean
   allowsInput: (organizationId: string, incidentId: string, fingerprint: string) => boolean
 }>
 
@@ -22,7 +23,7 @@ export function readTriageRuntime(env: NodeJS.ProcessEnv = process.env): AiTriag
   if (!provider) return null
   if (config.provider === 'mock') return { provider, model: 'deterministic-mock-v1', allowsInput: () => true }
 
-  // Live Gemini is limited to exact, operator-reviewed synthetic snapshots.
+  // Retain legacy snapshot checks for compatibility. Hosted Gemini routes always require a summary.
   const entries = env.GEMINI_APPROVED_INPUTS?.trim().split(',').filter(Boolean) ?? []
   if (entries.length > 100 || entries.some(entry => {
     const parts = entry.split(':')
@@ -30,7 +31,7 @@ export function readTriageRuntime(env: NodeJS.ProcessEnv = process.env): AiTriag
   })) throw new AiProviderError('INVALID_CONFIGURATION')
   const approved = new Set(entries.map(entry => entry.toLowerCase()))
   return {
-    provider, model: config.textModel,
+    provider, model: config.textModel, requiresSummary: true,
     allowsInput: (workspace, incident, fingerprint) => approved.has(`${workspace}:${incident}:${fingerprint}`.toLowerCase()),
   }
 }

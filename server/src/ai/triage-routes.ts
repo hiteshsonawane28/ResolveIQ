@@ -8,6 +8,7 @@ import type { IncidentScope } from '../incidents/service.ts'
 import { openWorkspace } from '../workspace-access.ts'
 import { validateRecommendation } from './contracts.ts'
 import { AiProviderError } from './errors.ts'
+import { approvalOptions, approvedSummary, generationBudget } from './triage-approval.ts'
 import { triageFingerprint } from './triage-runtime.ts'
 import type { AiTriageRuntime } from './triage-runtime.ts'
 import {
@@ -18,6 +19,7 @@ const promptVersion = 'triage-v1'
 
 export function triageRoutes(auth: Auth, runtime: AiTriageRuntime | null) {
   const router = Router({ mergeParams: true })
+  const consumeBudget = generationBudget()
   const generating = new Set<string>()
 
   function asStaff<T>(request: Request, work: (tx: Prisma.TransactionClient, scope: IncidentScope, incident: Incident) => Promise<T>) {
@@ -31,15 +33,23 @@ export function triageRoutes(auth: Auth, runtime: AiTriageRuntime | null) {
 
   function availability(incident: Incident) {
     if (!runtime) return 'disabled'
+    if (runtime.requiresSummary) return 'approval_required'
     return runtime.allowsInput(incident.organizationId, incident.id, triageFingerprint(leanIncidentInput(incident)))
       ? 'available' : 'approval_required'
+  }
+
+  function options(scope: IncidentScope, incident: Incident) {
+    return {
+      availability: availability(incident),
+      approval: runtime?.requiresSummary ? approvalOptions(scope, incident) : null,
+    }
   }
 
   router.get('/ai/recommendations', async (request, response) => {
     const before = request.query.before
     if (before !== undefined && typeof before !== 'string') throw new HttpError(400, 'Invalid recommendation cursor.')
     response.json(await asStaff(request, async (tx, scope, incident) => ({
-      ...await readRecommendations(tx, scope, incident, before), availability: availability(incident),
+      ...await readRecommendations(tx, scope, incident, before), ...options(scope, incident),
     })))
   })
 
@@ -51,26 +61,30 @@ export function triageRoutes(auth: Auth, runtime: AiTriageRuntime | null) {
       const count = await tx.incidentAiRecommendation.count({
         where: { organizationId: scope.organizationId, incidentId: incident.id, sourceVersion: incident.version },
       })
-      return { incident, cached: count === 2 }
+      const summary = runtime?.requiresSummary
+        ? approvedSummary(scope, incident, parsed.data.approval) : null
+      return { incident, cached: count === 2, summary, userId: scope.userId }
     })
     if (snapshot.cached) {
       response.json(await asStaff(request, async (tx, scope, incident) => {
         assertCurrentVersion(incident, snapshot.incident.version)
-        return { ...await readRecommendations(tx, scope, incident), availability: availability(incident) }
+        return { ...await readRecommendations(tx, scope, incident), ...options(scope, incident) }
       }))
       return
     }
     if (!runtime) throw new HttpError(503, 'AI recommendations are disabled.')
-    if (availability(snapshot.incident) !== 'available') {
+    if (!snapshot.summary && availability(snapshot.incident) !== 'available') {
       throw new HttpError(403, 'This incident is not approved for live AI.')
     }
     const workspace = snapshot.incident.organizationId
     if (generating.has(workspace) || generating.size >= 4) {
       throw new HttpError(429, 'AI recommendation generation is busy. Try again shortly.')
     }
+    if (snapshot.summary) consumeBudget(workspace)
     generating.add(workspace)
     try {
-      const input = leanIncidentInput(snapshot.incident)
+      const source = leanIncidentInput(snapshot.incident)
+      const input = snapshot.summary ?? source
       // Prisma connections and workspace context are released during provider work.
       const category = validateRecommendation('categorization', await runtime.provider.generate('categorization', input))
       const priority = validateRecommendation('priority', await runtime.provider.generate('priority', input))
@@ -78,19 +92,22 @@ export function triageRoutes(auth: Auth, runtime: AiTriageRuntime | null) {
         const incident = await lockIncident(tx, scope, found.id)
         assertCurrentVersion(incident, snapshot.incident.version)
         const fingerprint = triageFingerprint(leanIncidentInput(incident))
-        if (fingerprint !== triageFingerprint(input) || !runtime.allowsInput(scope.organizationId, incident.id, fingerprint)) {
+        const authorized = snapshot.summary
+          ? scope.role === 'ADMIN' && scope.userId === snapshot.userId
+          : runtime.allowsInput(scope.organizationId, incident.id, fingerprint)
+        if (!authorized || fingerprint !== triageFingerprint(source)) {
           throw new HttpError(409, 'The incident changed while recommendations were generated.')
         }
         const common = {
           organizationId: scope.organizationId, incidentId: incident.id, requesterId: scope.userId,
-          model: runtime.model, promptVersion, sourceVersion: incident.version, sourceFingerprint: fingerprint,
+          model: runtime.model, promptVersion: snapshot.summary ? 'summary-v1' : promptVersion, sourceVersion: incident.version, sourceFingerprint: fingerprint,
           sourceCategory: incident.category, sourcePriority: incident.priority,
         }
         await tx.incidentAiRecommendation.createMany({
           data: [{ ...common, kind: 'CATEGORY', suggestion: category }, { ...common, kind: 'PRIORITY', suggestion: priority }],
           skipDuplicates: true,
         })
-        return { ...await readRecommendations(tx, scope, incident), availability: availability(incident) }
+        return { ...await readRecommendations(tx, scope, incident), ...options(scope, incident) }
       })
       response.status(201).json(result)
     } catch (error) {

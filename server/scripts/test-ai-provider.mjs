@@ -10,6 +10,9 @@ import { createGeminiProvider } from '../src/ai/gemini-provider.ts'
 import { createMockProvider } from '../src/ai/mock-provider.ts'
 import { createAiProvider } from '../src/ai/provider.ts'
 
+import { approvalOptions, approvalSchema, approvedSummary, generationBudget } from '../src/ai/triage-approval.ts'
+import { readTriageRuntime } from '../src/ai/triage-runtime.ts'
+
 const incident = { title: 'Synthetic application error', description: 'One test account could not open the demo app.' }
 const env = {
   AI_PROVIDER: 'gemini',
@@ -245,4 +248,36 @@ test('mock provider can produce deterministic failures', async () => {
   for (const code of ['TIMEOUT', 'RATE_LIMITED', 'QUOTA_EXHAUSTED', 'NETWORK_FAILURE', 'INVALID_RESPONSE']) {
     await assert.rejects(createMockProvider(code).generate('categorization', incident), { code })
   }
+})
+
+test('Gemini approval is admin-only and bound to user, workspace, incident and version', () => {
+  const admin = { role: 'ADMIN', userId: 'one', organizationId: 'a' }
+  const source = { id: 'first', version: 1, title: 'private title', description: 'private details' }
+  const { scope, symptoms, impacts } = approvalOptions(admin, source)
+  const approved = { scope, approved: true, symptom: symptoms[2], impact: impacts[3] }
+  assert.equal(readTriageRuntime(env).requiresSummary, true)
+  assert.deepEqual(approvedSummary(admin, source, approvalSchema.parse(approved)),
+    { title: 'Connection lost', description: 'A team cannot work' })
+  assert.throws(() => approvedSummary(admin, source), { status: 403 })
+  for (const change of [{ role: 'REPORTER' }, { role: 'AGENT' }, { userId: 'two' }, { organizationId: 'b' }]) {
+    assert.throws(() => approvedSummary({ ...admin, ...change }, source, approved), { status: 403 })
+  }
+  for (const change of [{ id: 'other' }, { version: 2 }]) {
+    assert.throws(() => approvedSummary(admin, { ...source, ...change }, approved), { status: 403 })
+  }
+  for (const change of [{ approved: false }, { approved: 'true' }, { approved: undefined },
+    { symptom: source.title }, { impact: source.description }, { note: 'private' }, { scope: null }]) {
+    assert.equal(approvalSchema.safeParse({ ...approved, ...change }).success, false)
+  }
+})
+
+test('summary generation burst limits are bounded by workspace and instance and expire', () => {
+  const consume = generationBudget()
+  for (const name of ['a', 'b', 'c']) {
+    consume(name, 0)
+    consume(name, 0)
+    assert.throws(() => consume(name, 59999), { status: 429 })
+  }
+  assert.throws(() => consume('d', 59999), { status: 429 })
+  consume('a', 60000)
 })

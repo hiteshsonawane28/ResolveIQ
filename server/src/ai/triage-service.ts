@@ -5,10 +5,11 @@ import { HttpError, uuid } from '../http.ts'
 import { findIncident, incidentView, staffOnly, updateIncident } from '../incidents/service.ts'
 import type { IncidentScope } from '../incidents/service.ts'
 import { validateRecommendation } from './contracts.ts'
+import { approvalSchema } from './triage-approval.ts'
 import { triageFingerprint } from './triage-runtime.ts'
 
 const version = z.number().int().min(1).max(2147483647)
-export const generateBody = z.strictObject({ version })
+export const generateBody = z.strictObject({ version, approval: approvalSchema.optional() })
 export const reviewBody = z.discriminatedUnion('decision', [
   z.strictObject({ version, decision: z.literal('ACCEPTED') }),
   z.strictObject({ version, decision: z.literal('EDITED_ACCEPTED'), value: z.union([z.enum(IncidentCategory), z.enum(IncidentPriority)]) }),

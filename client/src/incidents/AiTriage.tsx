@@ -17,7 +17,10 @@ type Recommendation = Details & (
     priority: Priority; confidence: number; explanation: string; potentialImpact: string; urgency: string
   } }
 )
+type Options = { scope: string; symptoms: string[]; impacts: string[]; version: number }
+type Approval = { scope: string; symptom: string; impact: string; approved: true }
 type Results = {
+  approval?: Options | null
   recommendations: Recommendation[]; nextCursor: string | null; availability: 'available' | 'disabled' | 'approval_required'
 }
 type Props = {
@@ -40,6 +43,49 @@ function suggestedValue(item: Recommendation) {
 
 function decisionSummary(review: Review) {
   return decisions[review.decision] + (review.acceptedValue ? ' · ' + displayValue(review.acceptedValue) : '')
+}
+
+function ApprovalForm({ options, busy, onApprove }: {
+  options: Options; busy: boolean; onApprove: (choice: Approval) => void
+}) {
+  const [symptom, setSymptom] = useState('')
+  const [impact, setImpact] = useState('')
+  const [confirmed, setConfirmed] = useState(false)
+  return <form onSubmit={event => {
+    event.preventDefault()
+    if (!confirmed || busy || !symptom || !impact) return
+    setConfirmed(false)
+    onApprove({ scope: options.scope, symptom, impact, approved: true })
+  }}>
+    <fieldset disabled={busy}>
+      <legend>Prepare a Gemini summary</legend>
+      <p>Choose two general phrases. Gemini receives only those phrases for category and priority drafts.
+        Incident text, comments, names and IDs stay in ResolveIQ.</p>
+      <label>Symptom<select name="symptom" required value={symptom} onChange={event => {
+        setSymptom(event.target.value); setConfirmed(false)
+      }}>
+        <option value="">Choose a symptom</option>
+        {options.symptoms.map(s => <option key={s}>{s}</option>)}
+      </select></label>
+      <label>Impact<select name="impact" required value={impact} onChange={event => {
+        setImpact(event.target.value); setConfirmed(false)
+      }}>
+        <option value="">Choose the impact</option>
+        {options.impacts.map(s => <option key={s}>{s}</option>)}
+      </select></label>
+      {symptom && impact && <>
+        <p aria-live="polite"><strong>Gemini will receive</strong><br />{symptom}<br />{impact}</p>
+        <p>Google may review or use free-tier inputs and outputs to improve its products.
+          Skip AI if this summary is confidential. <a href="https://ai.google.dev/gemini-api/terms"
+          target="_blank" rel="noreferrer">Gemini terms</a></p>
+        <label className="ai-consent"><input type="checkbox" required checked={confirmed}
+          onChange={event => setConfirmed(event.target.checked)} />
+          I approve sharing these two phrases for this request and am eligible to use the Gemini free tier
+          (18+, professional use in a supported region outside the EEA, UK and Switzerland).</label>
+      </>}
+      <button className="primary" disabled={!confirmed}>Approve and generate</button>
+    </fieldset>
+  </form>
 }
 
 export function AiTriage({ path, version, route, session, locked, onSessionExpired, onReload }: Props) {
@@ -106,9 +152,9 @@ export function AiTriage({ path, version, route, session, locked, onSessionExpir
     })
   }
 
-  function generate() {
+  function generate(approval?: Approval) {
     perform('generate', async request => {
-      const result = await api<Results>(endpoint, 'POST', { version }, request.signal)
+      const result = await api<Results>(endpoint, 'POST', { version, approval }, request.signal)
       request.commit(() => { setResults(result); setEditing(undefined) })
     })
   }
@@ -138,16 +184,19 @@ export function AiTriage({ path, version, route, session, locked, onSessionExpir
     <div className="incident-heading">
       <h3 id="ai-triage-heading">AI recommendations</h3>
       {results?.availability === 'available' && <button type="button" disabled={busy}
-        onClick={generate}>{action === 'generate' ? 'Generating…' : 'Generate recommendations'}</button>}
+        onClick={() => generate()}>{action === 'generate' ? 'Generating…' : 'Generate recommendations'}</button>}
     </div>
     {results?.availability === 'disabled' && <p className="muted">AI generation is disabled.</p>}
-    {results?.availability === 'approval_required' && <p className="muted">This incident is not approved for live AI generation.</p>}
+    {results?.availability === 'approval_required' && !latest.some(item => item.sourceVersion === version) &&
+      (results.approval?.version === version
+        ? <ApprovalForm key={results.approval.scope} options={results.approval} busy={busy || conflict} onApprove={generate} />
+        : <p className="muted">A workspace admin must approve a summary before Gemini can generate drafts.</p>)}
     {loading && <p role="status">Loading recommendations…</p>}
     {action === 'review' && <p role="status">Saving review…</p>}
     {error && <div role="alert" className="notice">{error}{' '}
       {conflict ? <button type="button" disabled={busy} onClick={() => { onReload(); load() }}>Reload incident</button>
-        : generationFailed
-          ? <button type="button" disabled={busy} onClick={generate}>Retry generation</button>
+        : generationFailed && results?.availability === 'available'
+          ? <button type="button" disabled={busy} onClick={() => generate()}>Retry generation</button>
           : <button type="button" disabled={busy} onClick={() => load()}>Reload recommendations</button>}
     </div>}
     {!latest.length && results?.availability === 'available' && !loading && <p className="muted">
