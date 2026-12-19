@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { suggestTriage } from './suggestTriage'
 import { api, ApiError } from '../lib/api'
 import type { RequestTicket, SessionIdentity } from '../lib/requestScope'
 import { useRequestScope } from '../lib/useRequestScope'
@@ -24,6 +25,7 @@ type Results = {
   recommendations: Recommendation[]; nextCursor: string | null; availability: 'available' | 'disabled' | 'approval_required'
 }
 type Props = {
+  title: string; description: string
   path: string; version: number; route: ViewLocation; session: SessionIdentity; locked: boolean
   onSessionExpired: (session: SessionIdentity, error: unknown) => void
   onReload: () => void
@@ -45,11 +47,14 @@ function decisionSummary(review: Review) {
   return decisions[review.decision] + (review.acceptedValue ? ' · ' + displayValue(review.acceptedValue) : '')
 }
 
-function ApprovalForm({ options, busy, onApprove }: {
+function ApprovalForm({ title, description, options, busy, onApprove }: {
+  title: string; description: string
   options: Options; busy: boolean; onApprove: (choice: Approval) => void
 }) {
-  const [symptom, setSymptom] = useState('')
-  const [impact, setImpact] = useState('')
+  // The approval scope key remounts this form on incident, user or version changes.
+  const [initial] = useState(() => suggestTriage(title, description, options))
+  const [symptom, setSymptom] = useState(initial.symptom)
+  const [impact, setImpact] = useState(initial.impact)
   const [confirmed, setConfirmed] = useState(false)
   return <form onSubmit={event => {
     event.preventDefault()
@@ -59,15 +64,17 @@ function ApprovalForm({ options, busy, onApprove }: {
   }}>
     <fieldset disabled={busy}>
       <legend>Prepare a Gemini summary</legend>
-      <p>Choose two general phrases. Gemini receives only those phrases for category and priority drafts.
+      <p>Review the phrases below. Only these two phrases go to Gemini after approval.
         Incident text, comments, names and IDs stay in ResolveIQ.</p>
-      <label>Symptom<select name="symptom" required value={symptom} onChange={event => {
+      <label>Symptom{initial.symptom && symptom === initial.symptom && <small> (suggested locally)</small>}
+        <select name="symptom" required value={symptom} onChange={event => {
         setSymptom(event.target.value); setConfirmed(false)
       }}>
         <option value="">Choose a symptom</option>
         {options.symptoms.map(s => <option key={s}>{s}</option>)}
       </select></label>
-      <label>Impact<select name="impact" required value={impact} onChange={event => {
+      <label>Impact{initial.impact && impact === initial.impact && <small> (suggested locally)</small>}
+        <select name="impact" required value={impact} onChange={event => {
         setImpact(event.target.value); setConfirmed(false)
       }}>
         <option value="">Choose the impact</option>
@@ -88,7 +95,7 @@ function ApprovalForm({ options, busy, onApprove }: {
   </form>
 }
 
-export function AiTriage({ path, version, route, session, locked, onSessionExpired, onReload }: Props) {
+export function AiTriage({ title, description, path, version, route, session, locked, onSessionExpired, onReload }: Props) {
   const requests = useRequestScope(route, session.signal)
   const endpoint = path + '/ai/recommendations'
   const [results, setResults] = useState<Results>()
@@ -189,7 +196,8 @@ export function AiTriage({ path, version, route, session, locked, onSessionExpir
     {results?.availability === 'disabled' && <p className="muted">AI generation is disabled.</p>}
     {results?.availability === 'approval_required' && !latest.some(item => item.sourceVersion === version) &&
       (results.approval?.version === version
-        ? <ApprovalForm key={results.approval.scope} options={results.approval} busy={busy || conflict} onApprove={generate} />
+        ? <ApprovalForm key={results.approval.scope} title={title} description={description}
+          options={results.approval} busy={busy || conflict} onApprove={generate} />
         : <p className="muted">A workspace admin must approve a summary before Gemini can generate drafts.</p>)}
     {loading && <p role="status">Loading recommendations…</p>}
     {action === 'review' && <p role="status">Saving review…</p>}

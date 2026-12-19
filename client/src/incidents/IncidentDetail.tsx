@@ -187,7 +187,8 @@ export function IncidentDetail({ path, back, role, assignees, route, session, on
           <button>Save changes</button>
         </fieldset>
       </form>}
-      {staff && <AiTriage key={incident.id} path={path} version={incident.version} route={route} session={session}
+      {staff && <AiTriage key={incident.id} title={incident.title} description={incident.description}
+        path={path} version={incident.version} route={route} session={session}
         locked={busy || loading} onSessionExpired={onSessionExpired} onReload={reloadIncident} />}
       <SimilarIncidents role={role} path={path} back={back} route={route} session={session}
         onSessionExpired={onSessionExpired} />
