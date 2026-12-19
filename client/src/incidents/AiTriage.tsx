@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { DraftReview, type ResolutionDraft } from './DraftReview'
 import { suggestTriage } from './suggestTriage'
 import { api, ApiError } from '../lib/api'
 import type { RequestTicket, SessionIdentity } from '../lib/requestScope'
@@ -18,13 +19,14 @@ type Recommendation = Details & (
     priority: Priority; confidence: number; explanation: string; potentialImpact: string; urgency: string
   } }
 )
-type Options = { scope: string; symptoms: string[]; impacts: string[]; version: number }
+type Options = { scope: string; resolutionScope?: string; symptoms: string[]; impacts: string[]; version: number }
 type Approval = { scope: string; symptom: string; impact: string; approved: true }
 type Results = {
   approval?: Options | null
   recommendations: Recommendation[]; nextCursor: string | null; availability: 'available' | 'disabled' | 'approval_required'
 }
 type Props = {
+  resolutionFieldId: string
   title: string; description: string
   path: string; version: number; route: ViewLocation; session: SessionIdentity; locked: boolean
   onSessionExpired: (session: SessionIdentity, error: unknown) => void
@@ -47,7 +49,8 @@ function decisionSummary(review: Review) {
   return decisions[review.decision] + (review.acceptedValue ? ' · ' + displayValue(review.acceptedValue) : '')
 }
 
-function ApprovalForm({ title, description, options, busy, onApprove }: {
+function ApprovalForm({ title, description, options, busy, onApprove, onDraft, hasPair }: {
+  onDraft: (choice: Approval) => void; hasPair: boolean
   title: string; description: string
   options: Options; busy: boolean; onApprove: (choice: Approval) => void
 }) {
@@ -55,17 +58,29 @@ function ApprovalForm({ title, description, options, busy, onApprove }: {
   const [initial] = useState(() => suggestTriage(title, description, options))
   const [symptom, setSymptom] = useState(initial.symptom)
   const [impact, setImpact] = useState(initial.impact)
+  const [draft, setDraft] = useState(hasPair)
   const [confirmed, setConfirmed] = useState(false)
   return <form onSubmit={event => {
     event.preventDefault()
     if (!confirmed || busy || !symptom || !impact) return
     setConfirmed(false)
-    onApprove({ scope: options.scope, symptom, impact, approved: true })
+    if (draft && options.resolutionScope) {
+      onDraft({ scope: options.resolutionScope, symptom, impact, approved: true })
+    } else if (!draft && !hasPair) {
+      onApprove({ scope: options.scope, symptom, impact, approved: true })
+    }
   }}>
     <fieldset disabled={busy}>
       <legend>Prepare a Gemini summary</legend>
       <p>Review the phrases below. Only these two phrases go to Gemini after approval.
         Incident text, comments, names and IDs stay in ResolveIQ.</p>
+      <label>Request<select name="purpose" value={draft ? 'draft' : 'triage'} onChange={event => {
+        setDraft(event.target.value === 'draft'); setConfirmed(false)
+      }}>
+        {!hasPair && <option value="triage">Category and priority</option>}
+        {options.resolutionScope && <option value="draft">Troubleshooting and resolution draft</option>}
+      </select></label>
+      {draft && <p>Only you will see the draft. Generating it will not update the incident.</p>}
       <label>Symptom{initial.symptom && symptom === initial.symptom && <small> (suggested locally)</small>}
         <select name="symptom" required value={symptom} onChange={event => {
         setSymptom(event.target.value); setConfirmed(false)
@@ -87,7 +102,7 @@ function ApprovalForm({ title, description, options, busy, onApprove }: {
           target="_blank" rel="noreferrer">Gemini terms</a></p>
         <label className="ai-consent"><input type="checkbox" required checked={confirmed}
           onChange={event => setConfirmed(event.target.checked)} />
-          I approve sharing these two phrases for this request and am eligible to use the Gemini free tier
+          I approve sharing these two phrases for {draft ? 'troubleshooting and a resolution draft' : 'category and priority'} and am eligible to use the Gemini free tier
           (18+, professional use in a supported region outside the EEA, UK and Switzerland).</label>
       </>}
       <button className="primary" disabled={!confirmed}>Approve and generate</button>
@@ -95,9 +110,10 @@ function ApprovalForm({ title, description, options, busy, onApprove }: {
   </form>
 }
 
-export function AiTriage({ title, description, path, version, route, session, locked, onSessionExpired, onReload }: Props) {
+export function AiTriage({ resolutionFieldId, title, description, path, version, route, session, locked, onSessionExpired, onReload }: Props) {
   const requests = useRequestScope(route, session.signal)
   const endpoint = path + '/ai/recommendations'
+  const [draft, setDraft] = useState<ResolutionDraft>()
   const [results, setResults] = useState<Results>()
   const [loading, setLoading] = useState(true)
   const [action, setAction] = useState<'generate' | 'review'>()
@@ -112,6 +128,7 @@ export function AiTriage({ title, description, path, version, route, session, lo
       onSessionExpired(session, error)
       return
     }
+    if (error instanceof ApiError && [403, 404, 409].includes(error.status)) { setDraft(undefined); setResults(undefined) }
     setConflict(error instanceof ApiError && error.status === 409)
     setError(error instanceof Error ? error.message : 'Could not load AI recommendations.')
   }
@@ -166,6 +183,16 @@ export function AiTriage({ title, description, path, version, route, session, lo
     })
   }
 
+  function generateDraft(approval: Approval) {
+    perform('generate', async request => {
+      const result = await api<{ version: number; draft: ResolutionDraft }>(
+        path + '/ai/resolution-draft', 'POST', { version, approval }, request.signal,
+      )
+      if (result.version !== version) throw new ApiError(409, 'Reload this incident.')
+      request.commit(() => setDraft(result.draft))
+    })
+  }
+
   function review(item: Recommendation, decision: Decision, value?: Category | Priority) {
     perform('review', async request => {
       const result = await api<{ recommendation: Recommendation }>(
@@ -185,6 +212,7 @@ export function AiTriage({ title, description, path, version, route, session, lo
   const latest = (['CATEGORY', 'PRIORITY'] as const).flatMap(kind =>
     results?.recommendations.find(item => item.kind === kind) ?? [],
   )
+  const hasPair = latest.some(item => item.sourceVersion === version)
   const older = results?.recommendations.filter(item => !latest.some(recent => recent.id === item.id)) ?? []
 
   return <section className="ai-triage" aria-labelledby="ai-triage-heading">
@@ -194,11 +222,16 @@ export function AiTriage({ title, description, path, version, route, session, lo
         onClick={() => generate()}>{action === 'generate' ? 'Generating…' : 'Generate recommendations'}</button>}
     </div>
     {results?.availability === 'disabled' && <p className="muted">AI generation is disabled.</p>}
-    {results?.availability === 'approval_required' && !latest.some(item => item.sourceVersion === version) &&
-      (results.approval?.version === version
-        ? <ApprovalForm key={results.approval.scope} title={title} description={description}
-          options={results.approval} busy={busy || conflict} onApprove={generate} />
-        : <p className="muted">A workspace admin must approve a summary before Gemini can generate drafts.</p>)}
+    {results?.availability === 'approval_required' && results.approval?.version === version &&
+      (draft
+        ? <DraftReview draft={draft} busy={busy || conflict} resolutionFieldId={resolutionFieldId}
+          onDismiss={() => setDraft(undefined)} />
+        : (!hasPair || results.approval.resolutionScope) &&
+          <ApprovalForm key={results.approval.scope + hasPair} title={title} description={description}
+            options={results.approval} busy={busy || conflict} hasPair={hasPair} onApprove={generate} onDraft={generateDraft} />)}
+    {results?.availability === 'approval_required' && !results.approval && !hasPair &&
+      <p className="muted">A workspace admin must approve a summary before Gemini can generate drafts.</p>}
+    {action === 'generate' && results?.approval && <p role="status">Generating suggestions…</p>}
     {loading && <p role="status">Loading recommendations…</p>}
     {action === 'review' && <p role="status">Saving review…</p>}
     {error && <div role="alert" className="notice">{error}{' '}

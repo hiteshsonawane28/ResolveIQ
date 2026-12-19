@@ -45,6 +45,53 @@ export function triageRoutes(auth: Auth, runtime: AiTriageRuntime | null) {
     }
   }
 
+  async function withGeneration<T>(workspace: string, limited: boolean, work: () => Promise<T>) {
+    if (generating.has(workspace) || generating.size >= 4) {
+      throw new HttpError(429, 'AI recommendation generation is busy. Try again shortly.')
+    }
+    if (limited) consumeBudget(workspace)
+    generating.add(workspace)
+    try {
+      return await work()
+    } catch (error) {
+      if (!(error instanceof AiProviderError)) throw error
+      const status = error.code === 'TIMEOUT' ? 504
+        : error.code === 'RATE_LIMITED' || error.code === 'QUOTA_EXHAUSTED' ? 429
+        : error.code === 'INVALID_RESPONSE' ? 502 : 503
+      throw new HttpError(status, new AiProviderError(error.code).message)
+    } finally {
+      generating.delete(workspace)
+    }
+  }
+
+  router.post('/ai/resolution-draft', async (request, response) => {
+    response.set('Cache-Control', 'private, no-store')
+    const snapshot = await asStaff(request, async (_tx, scope, incident) => {
+      if (!runtime?.requiresSummary) throw new HttpError(503, 'Gemini drafts are unavailable.')
+      const parsed = generateBody.safeParse(request.body)
+      if (!parsed.success) throw new HttpError(400, 'Invalid draft request.')
+      assertCurrentVersion(incident, parsed.data.version)
+      const input = approvedSummary(scope, incident, parsed.data.approval, 'resolution')
+      return { input, incident, userId: scope.userId }
+    })
+    if (!runtime) throw new HttpError(503, 'Gemini drafts are unavailable.')
+    const draft = await withGeneration(snapshot.incident.organizationId, true, async () => {
+      const result = validateRecommendation('resolution', await runtime.provider.generate('resolution', snapshot.input))
+      if (result.similarIncidentIds.length) throw new AiProviderError('INVALID_RESPONSE')
+      // Re-read the session, membership and incident after the external request.
+      await asStaff(request, async (_tx, scope, current) => {
+        if (scope.role !== 'ADMIN' || scope.userId !== snapshot.userId ||
+            scope.organizationId !== snapshot.incident.organizationId || current.id !== snapshot.incident.id) {
+          throw new HttpError(403, 'Admin access required.')
+        }
+        assertCurrentVersion(current, snapshot.incident.version)
+      })
+      const { troubleshootingSteps, possibleRootCause, recommendedResolution, safetyWarnings } = result
+      return { troubleshootingSteps, possibleRootCause, recommendedResolution, safetyWarnings }
+    })
+    response.json({ draft, version: snapshot.incident.version })
+  })
+
   router.get('/ai/recommendations', async (request, response) => {
     const before = request.query.before
     if (before !== undefined && typeof before !== 'string') throw new HttpError(400, 'Invalid recommendation cursor.')
@@ -77,12 +124,7 @@ export function triageRoutes(auth: Auth, runtime: AiTriageRuntime | null) {
       throw new HttpError(403, 'This incident is not approved for live AI.')
     }
     const workspace = snapshot.incident.organizationId
-    if (generating.has(workspace) || generating.size >= 4) {
-      throw new HttpError(429, 'AI recommendation generation is busy. Try again shortly.')
-    }
-    if (snapshot.summary) consumeBudget(workspace)
-    generating.add(workspace)
-    try {
+    await withGeneration(workspace, !!snapshot.summary, async () => {
       const source = leanIncidentInput(snapshot.incident)
       const input = snapshot.summary ?? source
       // Prisma connections and workspace context are released during provider work.
@@ -110,15 +152,7 @@ export function triageRoutes(auth: Auth, runtime: AiTriageRuntime | null) {
         return { ...await readRecommendations(tx, scope, incident), ...options(scope, incident) }
       })
       response.status(201).json(result)
-    } catch (error) {
-      if (!(error instanceof AiProviderError)) throw error
-      const status = error.code === 'TIMEOUT' ? 504
-        : error.code === 'RATE_LIMITED' || error.code === 'QUOTA_EXHAUSTED' ? 429
-        : error.code === 'INVALID_RESPONSE' ? 502 : 503
-      throw new HttpError(status, new AiProviderError(error.code).message)
-    } finally {
-      generating.delete(workspace)
-    }
+    })
   })
 
   router.post('/ai/recommendations/:recommendationId/review', async (request, response) => {

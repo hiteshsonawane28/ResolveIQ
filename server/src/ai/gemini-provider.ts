@@ -11,7 +11,7 @@ type Generate = (request: GenerateContentParameters) => Promise<Pick<GenerateCon
 const instructions = {
   categorization: 'Suggest one incident category, a short explanation, and relevant keywords.',
   priority: 'Suggest one incident priority, explain the potential impact, and estimate urgency.',
-  resolution: 'Draft routine, defensive troubleshooting steps, a possible cause, and a proposed resolution. Use an empty similarIncidentIds list because historical context has not been provided.',
+  resolution: 'Give 2 to 4 safe, read-only troubleshooting checks, a tentative cause and relevant safety warnings. Draft a short, plain-language resolution for staff to edit before sharing with the reporter. Describe proposed actions and how to verify recovery. Never claim a fix occurred or invent facts. No links, scripts, commands, resets, security changes or requests for personal data. Use an empty similarIncidentIds list because no history was provided.',
 } as const
 
 function object(value: unknown): Record<string, unknown> {

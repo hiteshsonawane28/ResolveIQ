@@ -179,7 +179,7 @@ export function IncidentDetail({ path, back, role, assignees, route, session, on
           </div>
           {status === 'RESOLVED' && incident.status !== 'RESOLVED' &&
             <label>Reporter-visible resolution
-              <textarea name="resolution" required maxLength={2000} aria-describedby={resolutionHint} />
+              <textarea id={resolutionHint + "-field"} name="resolution" required maxLength={2000} aria-describedby={resolutionHint} />
               <small id={resolutionHint} className="muted">The Reporter can see this summary.</small>
             </label>}
           {status === 'IN_PROGRESS' && ['RESOLVED', 'CLOSED'].includes(incident.status) &&
@@ -187,9 +187,9 @@ export function IncidentDetail({ path, back, role, assignees, route, session, on
           <button>Save changes</button>
         </fieldset>
       </form>}
-      {staff && <AiTriage key={incident.id} title={incident.title} description={incident.description}
+      {staff && <AiTriage key={incident.id + ':' + incident.version} resolutionFieldId={resolutionHint + '-field'} title={incident.title} description={incident.description}
         path={path} version={incident.version} route={route} session={session}
-        locked={busy || loading} onSessionExpired={onSessionExpired} onReload={reloadIncident} />}
+        locked={busy || loading || conflict} onSessionExpired={onSessionExpired} onReload={reloadIncident} />}
       <SimilarIncidents role={role} path={path} back={back} route={route} session={session}
         onSessionExpired={onSessionExpired} />
       <div className="incident-activity">

@@ -22,19 +22,26 @@ export const approvalSchema = z.strictObject({
 
 type Actor = { role: string; userId: string; organizationId: string }
 type Source = { id: string; version: number }
-export function approvalOptions(actor: Actor, incident: Source) {
+type Purpose = 'summary' | 'resolution'
+
+function approvalScope(actor: Actor, incident: Source, purpose: Purpose) {
   if (actor.role !== 'ADMIN') return null
   // Scope prevents a stale form being submitted for another account or incident.
   // The authenticated workspace role, not this public digest, authorizes approval.
-  const scope = createHash('sha256').update(JSON.stringify([
-    'summary-v1', actor.organizationId, actor.userId, incident.id, incident.version,
+  return createHash('sha256').update(JSON.stringify([
+    purpose === 'resolution' ? 'resolution-v1' : 'summary-v1', actor.organizationId, actor.userId, incident.id, incident.version,
   ])).digest('hex')
-  return { scope, symptoms, impacts, version: incident.version }
 }
 
-export function approvedSummary(actor: Actor, incident: Source, approval?: z.infer<typeof approvalSchema>) {
-  const options = approvalOptions(actor, incident)
-  if (!options || !approval || approval.scope !== options.scope) {
+export function approvalOptions(actor: Actor, incident: Source) {
+  const scope = approvalScope(actor, incident, 'summary')
+  if (!scope) return null
+  return { scope, resolutionScope: approvalScope(actor, incident, 'resolution'), symptoms, impacts, version: incident.version }
+}
+
+export function approvedSummary(actor: Actor, incident: Source, approval?: z.infer<typeof approvalSchema>, purpose: Purpose = 'summary') {
+  const scope = approvalScope(actor, incident, purpose)
+  if (!scope || !approval || approval.scope !== scope) {
     throw new HttpError(403, 'A workspace admin must approve this incident summary.')
   }
   // Strict enums are the entire outbound incident payload. No free text or IDs.
