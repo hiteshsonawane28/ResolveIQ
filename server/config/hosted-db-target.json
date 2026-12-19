@@ -1,5 +1,13 @@
 {
   "projectId": "small-mountain-93323062",
-  "directHostname": "ep-broad-feather-biavx5f2.ap-southeast-1.aws.neon.tech",
-  "database": "neondb"
+  "branchId": "br-green-boat-bifc5atr",
+  "directHostname": "ep-broad-feather-biavx5f2.c-5.ap-southeast-1.aws.neon.tech",
+  "database": "neondb",
+  "databaseId": 387048,
+  "regionId": "aws-ap-southeast-1",
+  "projectName": "resolveiq-rehearsal",
+  "branchName": "production",
+  "endpointId": "ep-broad-feather-biavx5f2",
+  "owner": "neondb_owner",
+  "ownerOid": 16393
 }

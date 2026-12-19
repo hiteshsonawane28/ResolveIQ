@@ -1,13 +1,14 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 import bcrypt from 'bcryptjs'
-import { rateLimit } from 'express-rate-limit'
+import { clientIdentity } from './origin.ts'
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit'
 import { Router } from 'express'
 import type { CookieOptions, Request, Response } from 'express'
 import { jwtVerify, SignJWT } from 'jose'
 import { setContext } from './db/context.ts'
 import { emailField, HttpError, textField, uuid } from './http.ts'
+import { sessionName as cookieName } from './origin-cookies.ts'
 
-const cookieName = 'resolveiq_session'
 const lifetime = 30 * 60
 const issuer = 'resolveiq'
 const audience = 'resolveiq-web'
@@ -79,6 +80,7 @@ export function createAuth(db: PrismaClient, secret: string, secure: boolean) {
 
   const router = Router()
   const attempts = rateLimit({
+    keyGenerator: request => ipKeyGenerator(clientIdentity(request)),
     windowMs: 15 * 60 * 1000, limit: 25, standardHeaders: 'draft-8', legacyHeaders: false,
     message: { error: 'Too many attempts. Try again later.' },
   })

@@ -8,9 +8,11 @@ services:
     autoDeployTrigger: 'off'
     buildCommand: npm ci --include=dev && npm run db:generate -w server && npm run build -w server
     startCommand: npm start
-    healthCheckPath: /api/ready
+    # Default TCP probe. Verify authenticated /api/ready separately before admitting traffic.
     envVars:
       - key: DATABASE_URL
+        sync: false
+      - key: RESOLVEIQ_ORIGIN_KEY
         sync: false
       - key: JWT_SECRET
         generateValue: true

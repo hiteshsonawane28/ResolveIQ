@@ -5,8 +5,9 @@ if (!host || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.onrender\.com$/.test(host)
 }
 
 export const config = {
-  buildCommand: 'npm run build -w client',
+  installCommand: 'npm ci --include=dev',
+  buildCommand: 'npm run build:vercel',
   outputDirectory: 'client/dist',
-  rewrites: [{ source: '/api/:path*', destination: `https://${host}/api/:path*` }],
+  rewrites: [{ source: '/api/:path*', destination: '/api' }],
   headers: [{ source: '/api/:path*', headers: [{ key: 'Cache-Control', value: 'private, no-store' }] }],
 }

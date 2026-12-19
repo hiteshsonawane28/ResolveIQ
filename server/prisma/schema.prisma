@@ -324,3 +324,22 @@ model IncidentAiReview {
   @@unique([organizationId, incidentId, recommendationId, kind], map: "ai_review_scope_kind_key")
   @@map("incident_ai_reviews")
 }
+
+// Global metadata. Runtime access is only through the migration's restricted functions.
+model OriginReplayReservation {
+  nonce       Bytes    @id
+  issuedAtMs  BigInt   @map("issued_at_ms")
+  reservedAt  DateTime @map("reserved_at") @db.Timestamptz(6)
+  retainUntil DateTime @map("retain_until") @db.Timestamptz(6)
+
+  @@index([retainUntil, nonce], map: "origin_replay_expiry_idx")
+  @@map("origin_replay_reservations")
+}
+
+model OriginReplayState {
+  singleton       Boolean  @id
+  rejectThroughMs BigInt   @map("reject_through_ms")
+  updatedAt       DateTime @map("updated_at") @db.Timestamptz(6)
+
+  @@map("origin_replay_state")
+}

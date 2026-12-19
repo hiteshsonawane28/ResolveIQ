@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
 import { PrismaClient } from '@prisma/client'
+import { startReplayMaintenance } from './origin-replay.ts'
 import { createApp } from './app.ts'
 import { readTriageRuntime } from './ai/triage-runtime.ts'
 import type { AiTriageRuntime } from './ai/triage-runtime.ts'
@@ -32,9 +33,10 @@ if (process.env.NODE_ENV === 'production' || process.env.RESOLVEIQ_HOSTED_RUNTIM
 const app = createApp(db, process.env.JWT_SECRET ?? '', process.env.NODE_ENV === 'production', ai,
   undefined, undefined, readinessDb)
 const server = createServer(app)
+const stopMaintenance = process.env.RESOLVEIQ_ORIGIN_KEY ? startReplayMaintenance(db) : undefined
 const shutdown = createShutdown(server, async () => {
   await Promise.all([...new Set([db, readinessDb])].map(client => client.$disconnect()))
-})
+}, { stopMaintenance })
 process.on('SIGTERM', () => shutdown())
 process.on('SIGINT', () => shutdown())
 server.on('error', (error: NodeJS.ErrnoException) => {

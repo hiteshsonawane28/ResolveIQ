@@ -2,6 +2,8 @@ import { Prisma } from '@prisma/client'
 import type { PrismaClient } from '@prisma/client'
 import express from 'express'
 import type { ErrorRequestHandler } from 'express'
+import { admitOrigin, authenticateOrigin, bodyLimit, originKeys, verifyBody } from './origin.ts'
+import { reserveNonce } from './origin-replay.ts'
 import { createAuth } from './auth.ts'
 import { embeddingBackfillRoutes } from './ai/embedding-backfill-routes.ts'
 import type { EmbeddingBackfillOptions } from './ai/embedding-backfill-routes.ts'
@@ -19,9 +21,15 @@ export function createApp(
   readinessDb: PrismaClient = db,
 ) {
   const app = express()
-  // No forwarding chain is trusted until both ingress paths are verified.
+  const keys = originKeys(process.env)
+  // Proxy chains never establish identity. Only the authenticated envelope can do that.
   app.set('trust proxy', false)
   app.disable('x-powered-by')
+  if (keys.length) {
+    app.use(authenticateOrigin(keys))
+    app.use(express.json({ limit: bodyLimit, inflate: false, verify: verifyBody }))
+    app.use(admitOrigin((nonce, time) => reserveNonce(db, nonce, time)))
+  }
   app.get('/api/health', (_request, response) => {
     response.json({ service: 'resolveiq-api', status: 'ok' })
   })
@@ -76,8 +84,8 @@ export function createApp(
     const ready = await pendingProbe
     response.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'unavailable' })
   })
-  app.use('/api', express.json({ limit: '16kb' }))
-  const auth = createAuth(db, secret, secureCookies)
+  if (!keys.length) app.use('/api', express.json({ limit: '16kb' }))
+  const auth = createAuth(db, secret, secureCookies || keys.length > 0)
   app.use('/api/auth', auth.router)
   app.use('/api/workspaces/:workspaceId', incidentRoutes(auth))
   app.use('/api/workspaces/:workspaceId', embeddingBackfillRoutes(auth, secret, embeddingBackfill))
@@ -91,6 +99,8 @@ export function createApp(
       response.status(error.status).json({ error: error.message })
     } else if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
       response.status(409).json({ error: 'This account or membership already exists.' })
+    } else if (error?.type === 'entity.verify.failed') {
+      response.status(403).json({ error: 'Forbidden.' })
     } else if (error?.type === 'entity.parse.failed' || error?.type === 'entity.too.large') {
       response.status(error.status).json({ error: 'Invalid request body.' })
     } else {

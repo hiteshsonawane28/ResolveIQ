@@ -10,6 +10,7 @@ const guardedFiles = [
   'src/index.ts',
   'src/db/runtime-url.ts',
   'dist/db/runtime-url.js',
+  ...['app', 'origin', 'origin-cookies', 'origin-replay', 'server-lifecycle'].flatMap(name => [`src/${name}.ts`, `dist/${name}.js`]),
 ]
 
 export function verifyCompiledStartup(entry) {

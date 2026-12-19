@@ -13,6 +13,7 @@
     "dev:server": "npm run dev -w server",
     "dev:client": "npm run dev -w client",
     "build": "npm run build --workspaces",
+    "build:vercel": "tsc --noEmit -p tsconfig.json && npm run build -w client",
     "start": "npm run start -w server"
   },
   "devDependencies": {

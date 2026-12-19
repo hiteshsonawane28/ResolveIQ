@@ -15,6 +15,7 @@ export function readListenOptions(env: NodeJS.ProcessEnv) {
 }
 
 type ShutdownOptions = {
+  stopMaintenance?: () => Promise<void>
   drainTimeoutMs?: number
   shutdownTimeoutMs?: number
   exit?: (code: number) => void
@@ -23,7 +24,7 @@ type ShutdownOptions = {
 export function createShutdown(
   server: Pick<Server, 'prependListener' | 'close' | 'closeIdleConnections' | 'closeAllConnections'>,
   disconnect: () => Promise<void>,
-  { drainTimeoutMs = 20_000, shutdownTimeoutMs = 25_000, exit = process.exit }: ShutdownOptions = {},
+  { stopMaintenance, drainTimeoutMs = 20_000, shutdownTimeoutMs = 25_000, exit = process.exit }: ShutdownOptions = {},
 ) {
   let shuttingDown = false
 
@@ -40,6 +41,15 @@ export function createShutdown(
     shuttingDown = true
     let exitCode = initialExitCode
     let finished = false
+    // Stop scheduling synchronously and observe failures even while HTTP drains.
+    const maintenance = (async () => {
+      try {
+        await stopMaintenance?.()
+      } catch {
+        exitCode = 1
+        console.error('Replay maintenance could not stop cleanly.')
+      }
+    })()
 
     const drainTimer = setTimeout(() => {
       exitCode = 1
@@ -75,6 +85,7 @@ export function createShutdown(
         clearTimeout(drainTimer)
       }
 
+      await maintenance
       if (finished) return
       try {
         await disconnect()
