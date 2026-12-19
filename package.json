@@ -1,12 +1,13 @@
 {
   "name": "resolveiq",
   "private": true,
+  "type": "module",
   "workspaces": [
     "client",
     "server"
   ],
   "engines": {
-    "node": ">=22.13.0"
+    "node": "^22.13.0"
   },
   "scripts": {
     "dev": "concurrently --kill-others --names api,web \"npm run dev:server\" \"npm run dev:client\"",
